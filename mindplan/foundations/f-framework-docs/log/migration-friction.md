@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: SPEC and CHANGELOG describe the setup reply, stop hook, and push guard fixes for 0.29.1; the plugin and migration tests cover them. Neither node's own behavior changed.
+- Date: 2026-12-07T20:51:03.344Z

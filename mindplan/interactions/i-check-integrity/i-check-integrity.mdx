@@ -4,9 +4,9 @@ type: Interaction
 title: "Check integrity"
 description: "Agent, person, CI, or hook runs the one check: every source file has an owner, imports follow edges, claims and tests exist, and shipped code changed on the branch is recorded on its node."
 state: stable
-shipped_at: 2026-12-07T15:43:56.406Z
+shipped_at: 2026-12-07T21:11:00.979Z
 created_at: 2026-07-20T18:53:01.570Z
-updated_at: 2026-12-07T15:43:56.406Z
+updated_at: 2026-12-07T21:11:00.979Z
 belongs_to:
   - j-territory-sdlc
 depends_on:
@@ -54,8 +54,8 @@ Runs the one check that holds the graph and the code together: every source file
 - **Warnings** never change the result: a slot being built that is decision-worthy and has no decision; a slot being built with no linked tests; a route family with more than one owner.
 - **Info:** the base compared with; command checks skipped by config; the changed-files rule skipped.
 - **Output.** `run_check` returns `{ ok, base, failures, warnings, info, tests }`, where `tests` lists the linked tests of every node whose claimed files changed against the base. The CLI prints `mindplan-mcp check: ok` or the `Blocked:` lines, then `Warning:` and `Info:` lines, and exits 0 or 1.
-- **Stop hook.** On a second stop in a row, outside a graph, or when the branch changed nothing in the source universe or the planning tree, it says nothing. Otherwise a failing check sends the turn back once, with one lead sentence and up to 10 `Blocked:` lines, then the count of the rest.
-- **Push guard.** A shell command that contains `git push`, in a project with a graph, runs the check. A failure denies the push with the same kind of reason; when the check cannot run, the push is allowed and the answer says the check did not run.
+- **Stop hook.** On a second stop in a row, outside a graph, or when the branch changed nothing in the source universe or the planning tree, it says nothing. Otherwise a failing check sends the turn back once, with one lead sentence and up to 10 `Blocked:` lines, then the count of the rest. Changed files failures are left out: recording a change is a hand-off duty, so work still in progress is not sent back for it; the push guard and CI hold it. A check whose only failures are Changed files lets the turn end.
+- **Push guard.** A shell command that contains `git push` runs the check in the folder the push runs in: the folder a `git -C` names, else the folder a leading change of directory moves to, else the session's working folder; the project is the nearest folder at or above it with a graph, else the one above the session's working folder, and with none the guard says nothing. A failure denies the push with the same kind of reason; when the check cannot run, the push is allowed and the answer says the check did not run.
 
 ## Acceptance Criteria
 
@@ -69,3 +69,5 @@ Runs the one check that holds the graph and the code together: every source file
 - A graph that needs setup fails with `Blocked: Version` only
 - With `--base`, the reply's `base` names that branch
 - The stop hook blocks once on a failing check and is silent with `stop_hook_active`; the push guard denies `git push` on a failing check and allows it on a passing one
+- The stop hook lets a turn end when the only failures are Changed files, and still blocks on any other failure
+- A push run with `git -C <dir>` or after a change of directory is checked in that folder, not the session's
