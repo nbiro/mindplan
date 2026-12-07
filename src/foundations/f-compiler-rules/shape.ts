@@ -199,7 +199,7 @@ export type ShapeSectionStatus = {
 };
 
 /** One gap, with its text in a one-problem Blocked and in a list of several. */
-type ShapeProblem = { single: string; item: string };
+type ShapeProblem = { single: string; item: string; writing?: boolean };
 
 function slotBody(node: MindPlanNode, slot: "current" | "next"): string {
   const { text } = slotSource(node, slot);
@@ -243,34 +243,99 @@ function namesRepoFile(candidate: string, claims: string[]): boolean {
   }
 }
 
+/** A text-gate problem; `writing` marks the ones that mean the text describes implementation. */
+type TextProblem = { text: string; writing?: boolean };
+
 /**
  * The text gates of SPEC §3.3 beyond the sections: the description, no file paths in the body of a
- * Foundation, Interaction, or Interface, and the size budget (`## Rules` not counted).
+ * Foundation, Interaction, or Interface, and the size budget (`## Rules` not counted). Each message
+ * says why the gate exists, so the fix is a rewrite rather than a trim to the number.
  */
-function textProblems(node: MindPlanNode, slot: "current" | "next", body: string): string[] {
-  const problems: string[] = [];
+function textProblems(node: MindPlanNode, slot: "current" | "next", body: string): TextProblem[] {
+  const problems: TextProblem[] = [];
   const title = slot === "next" && node.next ? node.next.title : node.title;
   const description = (slot === "next" && node.next ? node.next.description : node.description).trim();
-  if (!description) problems.push("has an empty description");
-  else if (description.toLowerCase() === title.trim().toLowerCase()) problems.push("has a description that repeats the title");
+  if (!description) problems.push({ text: "has an empty description" });
+  else if (description.toLowerCase() === title.trim().toLowerCase()) problems.push({ text: "has a description that repeats the title" });
   else if (description.length > DESCRIPTION_MAX_CHARS) {
-    problems.push(`has a description of ${description.length} characters (over ${DESCRIPTION_MAX_CHARS}); move the detail into the body`);
+    problems.push({
+      text:
+        `has a description of ${description.length} characters (over ${DESCRIPTION_MAX_CHARS}); the description is the one line ` +
+        `agents see in search results and link lists when they choose a node, so say what the node does and move the rest into the body`,
+    });
   }
   if (node.type === "Bug") return problems;
-  const claims = slot === "next" && node.next ? node.next.implements ?? [] : node.implements ?? [];
+  const claims = slotClaims(node, slot);
   const named = [...new Set(pathCandidates(body).filter((c) => namesRepoFile(c, claims)))];
   if (named.length > 0) {
     const shown = named.slice(0, 5).map((p) => `"${p}"`).join(", ");
-    problems.push(
-      `names file paths in its body (${shown}${named.length > 5 ? `, +${named.length - 5} more` : ""}); files belong in claims, the body describes behavior`
-    );
+    problems.push({
+      text:
+        `names file paths in its body (${shown}${named.length > 5 ? `, +${named.length - 5} more` : ""}); ` +
+        `a path changes whenever code moves while the behavior stays, so the node would go stale; files belong in claims, the body describes behavior`,
+      writing: true,
+    });
   }
   const budget = bodyBudget();
   const size = splitNodeRules(body).body.trim().length;
   if (size > budget) {
-    problems.push(`has a body of ${size} characters (over shape.body_budget ${budget}); keep implementation detail in the code`);
+    problems.push({
+      text:
+        `has a body of ${size} characters (over shape.body_budget ${budget}); the budget is a signal, not a target: ` +
+        `a body this long almost always describes how the code works, so trimming words until it fits misses the problem`,
+      writing: true,
+    });
   }
   return problems;
+}
+
+function slotClaims(node: MindPlanNode, slot: "current" | "next"): string[] {
+  return slot === "next" && node.next ? node.next.implements ?? [] : node.implements ?? [];
+}
+
+/**
+ * What a writing problem means and how to fix it: why a node describes behavior, a before and after,
+ * where cut detail goes (a claimed file, or a test), and the whole-section rewrite call.
+ */
+function writingAdvice(node: MindPlanNode, slot: "current" | "next"): string {
+  const claims = slotClaims(node, slot);
+  const file = claims.find((c) => !c.endsWith("/") && !/[*?[{]/.test(c));
+  const where = file
+    ? `a file the node claims (such as "${file}")`
+    : claims.length > 0
+      ? `a file under the node's claims (such as "${claims[0]}")`
+      : "a file the node claims";
+  const change = slot === "next" && node.next?.change ? `, change: "${node.next.change}"` : "";
+  return (
+    `${WRITING_ADVICE_LEAD} every later agent reads before it changes this code. It says what the node does, ` +
+    `seen from outside; how it does it lives in the code, which already says it and changes with every refactor. ` +
+    `Rewrite, don't trim: replace a whole section with patch_node_territory({ node_id: "${node.id}"${change}, section, text }). ` +
+    `Implementation: "SplitDialog calls createPaymentIntent() once per share." Behavior: "Each payer gets their own payment request." ` +
+    `Detail you cut is not lost: keep it as a code comment in ${where} or in a test. ` +
+    `For text shown to people, say what the message tells them; the exact words live in the code, ${WRITING_ADVICE_END}`
+  );
+}
+
+const WRITING_ADVICE_LEAD = "Why: a node is the contract";
+const WRITING_ADVICE_END = "and tests check them.";
+
+/**
+ * Blocked texts of several nodes in one reply, with the rewrite advice kept in full on the first
+ * that carries it and replaced by a pointer to that node on the rest, so a walk or batch with many
+ * long bodies does not repeat the same paragraph per node. Text around the advice is kept.
+ */
+export function shareWritingAdvice(items: { node_id: string; text: string }[]): string[] {
+  let first: string | null = null;
+  return items.map(({ node_id, text }) => {
+    const start = text.indexOf(WRITING_ADVICE_LEAD);
+    const end = start < 0 ? -1 : text.indexOf(WRITING_ADVICE_END, start);
+    if (end < 0) return text;
+    if (first === null) {
+      first = node_id;
+      return text;
+    }
+    return `${text.slice(0, start)}Rewrite it as the advice on "${first}" says.${text.slice(end + WRITING_ADVICE_END.length)}`;
+  });
 }
 
 function slotRole(node: MindPlanNode, slot: "current" | "next"): { role?: FoundationRole; description?: string } {
@@ -307,7 +372,9 @@ function shapeProblems(node: MindPlanNode, slot: "current" | "next"): ShapeProbl
   const where = `"${node.id}"/${file}`;
   const problems: ShapeProblem[] = [];
 
-  for (const p of textProblems(node, slot, body)) problems.push({ single: `${where} ${p}.`, item: p });
+  for (const p of textProblems(node, slot, body)) {
+    problems.push({ single: `${where} ${p.text}.`, item: p.text, writing: p.writing });
+  }
 
   if (shape.role && roleMissing(node, slot)) {
     problems.push({
@@ -358,14 +425,15 @@ export function assertMinimumTerritoryShape(
 ): void {
   const problems = shapeProblems(node, slot);
   if (problems.length === 0) return;
+  const advice = problems.some((p) => p.writing) ? ` ${writingAdvice(node, slot)}` : "";
+  const before = node.type === "Bug" ? "before resolved" : "before ready and ship";
   if (problems.length === 1) {
-    throw shapeBlocked(`Minimum Territory Shape. ${problems[0].single}`);
+    throw shapeBlocked(`Minimum Territory Shape. ${problems[0].single}${advice}`);
   }
   const file = slotSource(node, slot).file;
   const list = problems.map((p, i) => `(${i + 1}) ${p.item}`).join("; ");
   throw shapeBlocked(
-    `Minimum Territory Shape. "${node.id}"/${file} has ${problems.length} problems: ${list}. ` +
-      `Fix each before ready and ship: describe behavior, not files; keep the body short.`
+    `Minimum Territory Shape. "${node.id}"/${file} has ${problems.length} problems: ${list}. Fix each ${before}.${advice}`
   );
 }
 

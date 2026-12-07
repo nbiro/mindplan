@@ -384,6 +384,8 @@ When a slot (a node that has not shipped, or a revision) moves to `ready`, and a
 3. **No file paths.** The body of a Foundation, Interaction, or Interface names no file: no inline code span or link target that is the path of a file in the repository or an entry some node claims. Files belong in claims.
 4. **Size.** The body is at most config `shape.body_budget` characters (§1.5), `## Rules` not counted.
 
+A description-length, file-path, or size gap says why its gate exists. When the block includes a file-path or size gap, it also says how to fix the text: why a node describes behavior, a before and after, the whole-section rewrite call, and where cut detail goes (a code comment in a claimed file, or a test). A reply that lists several blocked nodes gives that advice in full once and points to it from the others.
+
 A Bug is checked for shape only, when it moves to `resolved`. The gates judge the slot that moves, so a node shipped before this specification meets them the next time it is revised. `create_node` and a node reply (§9.3) return `shape`: each required section marked `present`, `missing`, or `stub`, while the node has a gate ahead.
 
 ### 3.4 Checklist

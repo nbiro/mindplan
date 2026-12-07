@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.0 — text gates explain themselves
+
+- **The block says why, not only how much.** A body over `shape.body_budget` or one that names file paths now says why the gate exists (a node is the contract later agents read; how the code works lives in the code), that trimming to the number misses the problem, and how to fix it: a before and after, the whole-section rewrite call, and where cut detail goes (a code comment in a claimed file, or a test). An over-long description says it is the one line agents see when they choose a node. The gates themselves are unchanged. When a walk or batch blocks several nodes, the advice comes once in full and the others point to it.
+- **Guidance for text shown to people.** The playbook and `skill:define-entities` say to state what a message tells the person, keep the exact words in the code, and check them in tests.
+
 ## 0.28.0 — a slimmer MindPlan
 
 **Breaking.** This release rewrites MindPlan around four goals: additive architecture, impact, understanding, and upkeep without CI. The server drops from 43 tools to 16, a node describes behavior only, and one check replaces the check modes. `SPEC.md` is rewritten; agents read it with `get_spec({ topic })`.

@@ -58,6 +58,7 @@ import {
   type WalkClaims,
 } from "../../foundations/f-compiler-rules/integrity.js";
 import { assertDecisionForReview, createDecisionContext, type DecisionContext } from "../../foundations/f-compiler-rules/decisions.js";
+import { shareWritingAdvice } from "../../foundations/f-compiler-rules/shape.js";
 import { expandClaims } from "../../foundations/f-source-index/claims.js";
 import {
   changedFiles,
@@ -564,6 +565,13 @@ function untestedWarning(node: MindPlanNode): string | null {
 
 type BlockedMember = { node_id: string; step: string; reason: string };
 
+/** The rewrite advice in full on the first blocked batch item that carries it, a pointer on the rest. */
+function shareBatchAdvice(results: BatchResult[]): void {
+  const failed = results.filter((r) => typeof r.blocked === "string");
+  const shared = shareWritingAdvice(failed.map((r) => ({ node_id: r.node_id, text: r.blocked as string })));
+  failed.forEach((r, i) => (r.blocked = shared[i]));
+}
+
 /**
  * `simulateRow` on `graph` in place. A row touches only its own node and that node's outgoing
  * edges, so a blocked row puts back those two instead of the caller cloning the graph per row.
@@ -734,6 +742,8 @@ function walkSkippingBlocked(
   decisionCtx: DecisionContext
 ): Record<string, unknown> {
   const sim = simulateSkippingBlocked(graph, plan, decisionCtx);
+  const shared = shareWritingAdvice(sim.blocked.map((b) => ({ node_id: b.node_id, text: b.reason })));
+  sim.blocked.forEach((b, i) => (b.reason = shared[i]));
   if (args.dry_run) {
     return {
       dry_run: true,
@@ -869,6 +879,7 @@ function applyStatusUpdate(args: StatusArgs): Record<string, unknown> {
   // The change hints read the graph once, as the batch left it.
   const hintGraph = blockedItems.length > 0 ? loadHintGraph() : null;
   for (const { result, rev } of blockedItems) result.blocked = withHints(result.blocked!, [rev], hintGraph);
+  shareBatchAdvice(results);
   if (applied.length === 0) {
     const text = batchBlocked(ordered, results, hintGraph);
     if (blockedWrites.size === 0) throw new Error(text);
@@ -967,6 +978,7 @@ function dryRunBatch(ordered: StatusRevision[]): Record<string, unknown> {
     results.push({ node_id: item.node_id, ...(change ? { change } : {}), ok: true, line });
     for (const w of rowWarnings) warnings.add(w);
   }
+  shareBatchAdvice(results);
   return {
     dry_run: true,
     plan,

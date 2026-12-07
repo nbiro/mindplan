@@ -77,7 +77,11 @@ Bad:
 
 The bad one names a component, a file, a function, a color, and a label: each changes without the behavior changing, and a file path fails the gate.
 
-Keep it short: the body has a size budget (config `shape.body_budget`). The required sections, checked when a node moves to `ready` and when it ships:
+**Text shown to people.** Acceptance criteria pull toward exact strings, because "shows the right warning" feels too vague to check. Say what the message tells the person ("the payer learns their share is already paid"); the exact words live in the code, and tests check them. Quoting copy in the node is not precision: it is a second copy that drifts.
+
+**Where cut detail goes.** Detail you take out of a node is moved, not lost: a field table, a vendor limit, or a step-by-step algorithm belongs in a code comment in a file the node claims, or in a test that pins it.
+
+**The size budget is a signal.** The body has a budget (config `shape.body_budget`). A body over it almost always describes how the code works; trimming words until it fits leaves the problem in place. Rewrite the section from outside instead, with `section` + `text`, and the length follows. The required sections, checked when a node moves to `ready` and when it ships:
 
 <!-- shape-table:start -->
 | Type | Required sections | Checked when moving to |

@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: Lifecycle test asserts the text-gate messages now explain why and how to rewrite; the harness itself is unchanged.
+- Date: 2026-12-07T18:56:12.437Z

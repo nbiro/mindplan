@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: A walk or batch that blocks several nodes gives the text-gate rewrite advice in full once and points to it from the others; what moves and what blocks is unchanged.
+- Date: 2026-12-07T19:01:53.018Z
