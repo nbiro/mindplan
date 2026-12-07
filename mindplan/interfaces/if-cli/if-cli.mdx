@@ -2,31 +2,25 @@
 id: if-cli
 type: Interface
 title: "CLI"
-description: "CLI for check (--base, --merge, --merge=strict), view, hook (pre-tool-use, session-start, stop), and --version: parses argv, prints the shared check output and warnings, prints legacy removals, answers the Claude Code hooks, and sets the exit code; setup and upgrade are MCP tools, not commands."
+description: "The mindplan-mcp package binary: starts the MCP server with no command, and runs check, view, doctor, force-unship, and the Claude Code hooks without an MCP session."
 state: stable
-shipped_at: 2026-11-24T18:55:36.446Z
-revisions: 14
-churn: 6.85
-churn_behavior: 1.447
-churn_wiring: 1
+shipped_at: 2026-12-07T15:43:57.513Z
 created_at: 2026-08-10T13:44:20.510Z
-updated_at: 2026-11-24T18:55:36.446Z
+updated_at: 2026-12-07T15:43:57.513Z
 depends_on:
   - f-agent-hook
   - f-mcp-runtime
   - f-territory-store
 exposes:
+  - i-change-status
   - i-check-integrity
+  - i-doctor
   - i-export-map
   - i-read-brief
 implements:
   - src/interfaces/if-cli/
 tests:
-  - src/foundations/f-test-harness/batch-edits.test.mjs
-  - src/foundations/f-test-harness/check.test.mjs
   - src/foundations/f-test-harness/claude-plugin.test.mjs
-  - src/foundations/f-test-harness/merge-gate.test.mjs
-  - src/foundations/f-test-harness/open-closed.test.mjs
   - src/foundations/f-test-harness/version.test.mjs
 ---
 
@@ -34,50 +28,35 @@ tests:
 
 ## Purpose
 
-CLI Interface for `mindplan-mcp` subcommands. Owns argv parsing, help, output, and exit codes only. There is no `init`: setting up and upgrading a project are the MCP tools `setup_project` and `upgrade_project`, because the judgment parts (agent files, the brief) need an agent and the migrations need the server anyway. `check` prints exactly what the `run_check` tool returns, so the CLI and the agent tool cannot drift apart, and CI fails on a graph that needs setup or upgrade.
+Gives people, CI, and Claude Code hooks the MindPlan commands that need no MCP session. It owns argument parsing, help, output, and exit codes; every decision is made by the Interaction it calls.
 
 ## Kind
 
-CLI command surface.
-
-## Exposed Interactions
-
-- `i-check-integrity` — `check` (default ownership; `--base` opt-in; `--merge`, `--merge=strict`)
-- `i-export-map` — `view` / `export`
-- `i-check-integrity` — `hook stop`
-- `i-read-brief` — `hook session-start`
+Command-line program: the package binary `mindplan-mcp`.
 
 ## Spec
 
-Intended files: `src/interfaces/if-cli/`
-
-- Commands: no argument starts the MCP server (`f-mcp-runtime`); `check`, `view` / `export`, `help`. `--version`, `-v`, and `version` print the installed package version alone on stdout (`packageVersion`, `f-territory-store`, the number `doctor` reports) and exit 0, so a user can see which release `npx mindplan-mcp` resolved without starting the server; help lists it. Any other command, `init` included, is `Unknown command` and exit 1; for `init` the message adds that setup and upgrade are now the MCP tools `setup_project` and `upgrade_project`
-- `check` prints `renderCheckOutput(result)`: `mindplan-mcp check: ok` on stdout, or the `Blocked:` lines on stderr and exit 1; `Warning:` lines follow either way and never change the exit code
-- `check --merge` runs the merge gate (`merge: true`); `--merge=strict` the strict level (`merge: "strict"`), with `--base <ref>` as its base (an explicit `--base` also runs dirty-src, as without `--merge`). Any other `--merge=` value is `Blocked: unknown merge level`, and `--merge` with `--merge=strict` is `Blocked:` (pass one level). Help documents both
-- `check` and `view` print `Removed <legacy> (kept <id-named>)` on stderr when a legacy file was deleted during the command
-- Help lists the commands and says how to set up or upgrade a project (register the MCP server, then `setup_project` / `upgrade_project`)
-
-## After a merge
-
-`mindplan-mcp check --after-merge` runs the after-merge check; `--root <path>` checks another checkout or worktree. Its `--help` text lists what it Blocks (conflict markers, a node id in two folders, a decision id in two files, a tracked `map.md`, a missing or behind `version.json`, a revision file that does not parse) and says a revision based on an older live is only a warning naming `rebase_revision`, in both the command help and the options help.
-
-- **`hook <name>`.** Reads the Claude Code hook payload from stdin, prints the handler's JSON on stdout when it returns one, and exits 0:
-  - `pre-tool-use`: `preToolUseDecision` (`f-agent-hook`), the deny JSON for a host file tool aimed inside `mindplan/`
-  - `session-start`: `sessionStartContext` (`i-read-brief`)
-  - `stop`: `stopHookDecision` (`i-check-integrity`)
-  
-  Malformed input prints nothing. An unknown hook name prints `mindplan-mcp <version> has no hook "<name>"; update mindplan-mcp` on stderr and exits 0, so a newer plugin over an older package never breaks a session. The handlers hold every decision; this Interface only parses and prints
+- **No command:** the MCP server starts on stdio.
+- **`check [--base <ref>] [--root <path>]`:** runs the integrity check against the given base and checkout. On a pass it prints the ok line on stdout and exits 0; on a failure it prints one `Blocked:` line per failure, then `Warning:` and `Info:` lines, on stderr, and exits 1. A graph that needs setup or migration fails with the version line. `--help` prints its usage; an unknown option or a missing value is Blocked with exit 1.
+- **`view`** (alias `export`) **`[--format mermaid|dot] [--focus <id>] [--include-retired] [--output <file>]`:** prints a projection of the graph on stdout, or writes it to the file and reports the node and edge counts on stderr. An invalid option exits 1.
+- **`doctor`:** prints a JSON report: the server and Node versions, the project root, the graph's status, and its load time.
+- **`force-unship <id> --confirm unship:<id> [--to draft|ready|in-progress]`:** asks the status Interaction to undo a mistaken ship and prints its JSON result. A refusal (missing or wrong confirmation, an open revision, a bad option) prints the Blocked line and exits 1. A person supplies the confirmation.
+- **`hook <name>`:** reads the Claude Code hook payload from stdin, prints the handler's JSON when it returns one, and always exits 0.
+  - `pre-tool-use`: the write guard, then the push guard.
+  - `session-start`: the session brief.
+  - `stop`: the check before a turn ends.
+  - A malformed payload prints nothing. An unknown hook name prints one line on stderr naming the installed version and suggesting an update.
+- **`--version`, `-v`, `version`:** prints the installed package version alone and exits 0.
+- **`help`, `--help`, `-h`:** lists the commands, the view and check options, the `MINDPLAN_ROOT` environment variable, and that a project is set up by registering the MCP server and asking the agent to call `setup_project`.
+- Any other command prints an unknown-command line and exits 1.
+- When loading the graph for a view removed a legacy file, a note on stderr says so.
 
 ## Acceptance Criteria
 
-- `mindplan-mcp init` exits non-zero and names `setup_project` and `upgrade_project`
-- `hook session-start` and `hook stop` print their handler's JSON and exit 0; an unknown hook name exits 0 with the stderr note
-- Help has no `init` section and names both tools
-- `mindplan-mcp --version` (also `-v`, `version`) prints the version in `package.json` and exits 0
-- `check` output matches the `run_check` tool's `output`; warnings print without failing the check
-- No domain logic under this Interface
-- Verified via smoke
-
-## Attachments
-
-_None._
+- `mindplan-mcp check` on a passing graph prints the ok line and exits 0; on a failing one it exits 1 and prints the same `Blocked:` lines `run_check` returns.
+- `check --base` and `check --root` reach the check; an unknown check option exits 1.
+- `hook session-start` and `hook stop` print their handler's JSON and exit 0; `hook pre-tool-use` denies a host write into the planning tree; an unknown hook name exits 0 with a note on stderr.
+- `mindplan-mcp --version` prints the package version and exits 0.
+- `force-unship` without the matching confirmation is refused and exits 1.
+- `mindplan-mcp init`, like any unknown command, exits 1.
+- No command makes a decision of its own: each calls an Interaction.

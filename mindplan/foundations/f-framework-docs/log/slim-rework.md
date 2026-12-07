@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The specification, readme, playbook, skills, guides and CI template are rewritten for sixteen tools, behavior-only nodes, one check, and hooks; the upgrade guide is gone.
+- Date: 2026-12-07

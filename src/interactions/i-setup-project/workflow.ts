@@ -12,11 +12,11 @@ import { projectRoot } from "../../foundations/f-territory-store/store.js";
 export const MERGE_GATE_WORKFLOW = ".github/workflows/mindplan-merge-gate.yml";
 
 /**
- * Install the GitHub Actions merge gate: `check --merge` on pull requests to the default branch.
+ * Install the optional GitHub Actions workflow: `check` on pull requests, against their base branch.
  * GitHub reads workflows only from the repository top, so the file goes there and its steps run in
  * the project root (`{{MINDPLAN_DIR}}`: `.` when the project is the repository top); outside git
  * it goes under the project root. `{{MINDPLAN_VERSION}}` becomes the running package's
- * major.minor, so `npx` resolves a release that has the flag. An existing workflow is kept. The
+ * major.minor, so `npx` resolves a release with this check. An existing workflow is kept. The
  * returned path is relative to the project root.
  */
 export function installMergeGateWorkflow(

@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Shared read payloads lose inherited-rules entries, rules impact, and planned edges; open-revision summaries report live_changed instead of conflicts.
+- Date: 2026-12-07

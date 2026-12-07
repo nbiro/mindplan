@@ -1,15 +1,12 @@
 ---
 id: i-setup-project
 type: Interaction
-title: "Set up the project"
-description: "Agent calls setup_project on a repo with no graph: it creates the graph and stamps it, optionally writes the merge-gate workflow, and returns the setup guide for wiring the agent files and filling the brief with the user."
+title: "Set up or migrate the project"
+description: "An agent creates the MindPlan graph in a repository that has none, or migrates a graph from the previous release, and gets back the pointer text and a setup guide. CI workflow and Claude Code hook on request."
 state: stable
-shipped_at: 2026-11-08T17:07:34.741Z
-revisions: 2
-churn: 1.834
-churn_behavior: 1
+shipped_at: 2026-12-07T15:43:57.295Z
 created_at: 2026-10-31T19:40:48.412Z
-updated_at: 2026-11-08T17:07:34.741Z
+updated_at: 2026-12-07T15:43:57.295Z
 belongs_to:
   - j-agent-onboarding
 depends_on:
@@ -23,8 +20,7 @@ leads_to:
 implements:
   - src/interactions/i-setup-project/
 tests:
-  - src/foundations/f-test-harness/merge-gate.test.mjs
-  - src/foundations/f-test-harness/smoke.mjs
+  - src/foundations/f-test-harness/migrate.test.mjs
   - src/foundations/f-test-harness/version.test.mjs
 aliases:
   - "init"
@@ -34,43 +30,37 @@ aliases:
   - "setup"
 ---
 
-# Set up the project
+# Set up or migrate the project
 
 ## Purpose
 
-Agent sets up MindPlan in a repo that has no graph yet, from inside the session, with no CLI step. The tool creates only what MCP must own (the graph tree, the default config, the empty brief, the stamp, and the merge-gate workflow when the user asked for it) and hands the agent a guide for the rest: wiring the agent instruction files, the ignores, and filling the brief with the user. It never edits a file the user owns, because only the user and their agent can judge an existing `CLAUDE.md` or `AGENTS.md`.
+Lets an agent set up MindPlan from inside a session, with no CLI step, and bring a graph from the previous release up to this server's format. The tool writes only what the server must own. Files the user owns (agent instruction files, the pointer file, ignore files, the product description) are left to the agent and the user, through the guide it returns.
 
 ## Actor & Trigger
 
-- **Actor:** agent (asked by the user, or sent by `get_project`'s `version` field and every `Blocked: Version` while no graph exists)
-- **Trigger:** MCP `setup_project({ ci? })`
+An agent calls `setup_project({ ci?, install_hook? })` when the user asks to set up MindPlan, or when `get_project`'s `version` warning or a `Blocked: Version` names it.
 
-## PRD / Execution Logic
+## Behavior
 
-Intended files: `src/interactions/i-setup-project/` (`handlers.ts`, `tools.ts`, `workflow.ts`)
-
-- `setupProject({ ci? })` (handler, MCP tool `setup_project`, kind `write`, not version-gated):
-  - `server-behind` → Blocked naming the package to upgrade to; `upgrade` (a graph exists but is behind) → Blocked: call `upgrade_project` first
-  - Otherwise: `ensureDirectories()` (`f-territory-store`), the default `mindplan/config.json` when missing (`migrateImplementationPackages`, `f-graph-migrations`), `mindplan/project.md` from `templates/agent/project.md` when missing (never overwritten), and `stampGraph()` when the graph was just created. On a current graph it writes nothing and returns the guide again (re-wiring after a clone)
-  - `ci: "github"` → `installMergeGateWorkflow` (`workflow.ts`, moved from init unchanged): copies `templates/ci/github/mindplan-merge-gate.yml` into the repository top's `.github/workflows/` folder (`MERGE_GATE_WORKFLOW`) (`repoTop`, `f-source-index`; outside git under the project root), replacing `{{MINDPLAN_DIR}}` and `{{MINDPLAN_VERSION}}` (the package's `major.minor`). An existing workflow is kept and reported `installed: false`
-  - Returns `{ created, changed_files, ci?, pointer, guide }`: `changed_files` from `snapshotTree` / `changedSince` plus the workflow path when written; `pointer` is `templates/agent/agents-stub.md` (the text the agent writes to `MINDPLAN.md`); `guide` is `templates/agent/setup-guide.md`
-- The guide (owned by `f-framework-docs`) tells the agent to: write `MINDPLAN.md` from `pointer`; add `@MINDPLAN.md` to `CLAUDE.md` (created when missing) and a one-line "read and follow MINDPLAN.md" to `AGENTS.md` when the repo has one; add `mindplan/**` to `.cursorignore` for Cursor and `.mindplan-cache/` to `.gitignore`; read the existing agent instruction files and propose which rules move into the brief (`patch_project_rules`) or onto nodes later, showing the user the diff and removing moved rules from their source only on approval; interview the user for the description (`patch_project_description`); offer the CI workflow; finish with `run_check`
-- `tools.ts` defines `setup_project` with `gate: false`
-
-Depends on: `f-graph-migrations`, `f-territory-store`, `f-source-index`, `f-tool-kit`.
-
-## Tool descriptions
-
-Each tool's description says when to call it, what it does, and its key parameters, and ends with `Details: get_spec({ topic: "<tool>" })`; the full contract is the tool's SPEC §8 entry. The setup guide it returns starts by telling the agent to call `get_project`, since writes wait until the seeded rules reached the session.
-
-- **Client hook.** `install_hook: true` installs the Claude Code PreToolUse hook (`installHook`, `f-agent-hook`) into `.claude/settings.json` and lists it in `changed_files` when written; this is the one file setup writes outside `mindplan/` only when asked. The reply carries `hook` (`hookReply`): `{ installed: true, path }`, `{ installed: false, offer }` in a Claude Code project without it, or nothing
+- It passes neither the version gate nor the project rules gate, so it works before `get_project`.
+- **By graph status:**
+  - `setup` (no planning tree, or one with no stamp and no node): creates the tree, the default config, the project brief from the package's template, an ignore entry for the derived map, and the version stamp. `created` is `true`.
+  - `upgrade` from migration level 4 or later: runs the level-5 migration, fills in anything missing as above, and stamps the current level. The result carries `migrated`: the levels it moved from and to, what each migration step changed, and `leftovers` that need a person.
+  - `upgrade` below level 4: Blocked with the status warning (run release 0.27 once first). `server-behind`: Blocked naming the version the stamp needs.
+  - `current`: writes no stamp and only fills in a missing config, brief, or ignore entry; it returns the pointer and guide again, for rewiring after a clone.
+- An existing config or brief is never overwritten.
+- **`ci: "github"`:** writes a GitHub workflow at the repository top that runs the check on pull requests, pinned to this package's major.minor version and run in the project folder. An existing workflow is kept and reported `installed: false`.
+- **`install_hook: true`:** merges the pre-tool-use hook (write guard and push guard) into the project's Claude Code settings, keeping every other key and hook and never adding it twice. Without it, `hook` says the hook is installed, offers it in a Claude Code project that lacks it, or is absent.
+- **Output:** `{ created, migrated?, changed_files, ci?, hook?, pointer, guide }`. `pointer` is the text for the repository's pointer file. `guide` tells the agent to call `get_project` first; after a migration, to show the user what changed and the leftovers, refresh the pointer file, commit the migration on its own, and run the check; otherwise to wire the agent files, add the ignores, move standing rules into the brief with the user's approval, write the product description with the user, offer the plugin or hook and CI, and finish with `run_check`.
+- It never writes the agent instruction files, the pointer file, or the repository's ignore files.
 
 ## Acceptance Criteria
 
-- A `mindplan/` with empty type folders and no stamp (left by a 0.12 server) reads as `setup`, and `setup_project` finishes it
-- In an empty directory `setup_project` creates `mindplan/` with config, brief, and a current stamp, lists those paths in `changed_files`, and returns `pointer` and `guide`; after it, gated tools work
-- A second call writes nothing and returns the guide
-- On a graph behind the server it is Blocked naming `upgrade_project`; on a stamp ahead of the server it is Blocked naming the package
-- `ci: "github"` writes the workflow with the project path and the package's minor version; a second call keeps an edited workflow
-- It never writes `CLAUDE.md`, `AGENTS.md`, `MINDPLAN.md`, `.gitignore`, or `.cursorignore`
-- Verified via `npm test`
+- In an empty directory, `setup_project` creates the planning tree with config, brief, map ignore entry, and a current stamp, lists those in `changed_files`, and returns `created: true`, `pointer`, and `guide`; gated tools work afterwards.
+- A second call returns `created: false`, writes nothing, and returns the guide.
+- On a graph at level 4 it migrates (a node in `in-review` becomes `in-progress`; an old heading is renamed to Behavior or Contract), stamps the current level, and returns `migrated`; a following call migrates nothing.
+- On a graph below level 4 it is Blocked naming release 0.27; on a stamp ahead of the server it is Blocked naming the version to install.
+- An existing brief and config are left unchanged.
+- `ci: "github"` writes the workflow with the package's major.minor version; a second call keeps an edited workflow.
+- `install_hook: true` adds the hook once and keeps every other setting; a second call adds nothing.
+- Called before `get_project` in a session, it is not `Blocked: Rules`.

@@ -1,6 +1,6 @@
 /**
- * Browse the graph — owned by i-browse-graph: get_mindplan_graph (paged), list_areas, and
- * list_decisions.
+ * Browse the graph — owned by i-browse-graph: get_mindplan_graph (SPEC §9.3), and the Capability
+ * rows.
  */
 
 import {
@@ -19,7 +19,7 @@ import {
 import { loadGraph } from "../../foundations/f-territory-store/store.js";
 import { findNode } from "../../foundations/f-compiler-rules/rules.js";
 import { areaMembers } from "../../foundations/f-graph-search/search.js";
-import { listDecisions } from "../../foundations/f-graph-search/decisions.js";
+import { nodeDecisions, supersessionIndex } from "../../foundations/f-graph-search/decisions.js";
 
 /** Default and maximum node count per `get_mindplan_graph` page. */
 export const GRAPH_PAGE_DEFAULT = 200;
@@ -41,13 +41,6 @@ export const GRAPH_NODE_FIELDS = [
   "created_at",
   "updated_at",
   "shipped_at",
-  "revisions",
-  "split_at",
-  "split_into",
-  "churn",
-  "churn_behavior",
-  "churn_wiring",
-  "churn_at",
   "severity",
   "belongs_to",
   "depends_on",
@@ -56,10 +49,8 @@ export const GRAPH_NODE_FIELDS = [
   "mounts",
   "affects",
   "implements",
-  "added_claims",
   "tests",
   "aliases",
-  "planned",
   "attributed",
   "role",
   "next",
@@ -86,6 +77,8 @@ export type GraphQuery = {
   fields?: string[];
   /** true (default): every edge from the page; false: none; an array: only those edge types. */
   edges?: boolean | string[];
+  /** With `decisions` in `fields`: also superseded decisions. */
+  include_superseded?: boolean;
 };
 
 export type GraphPage = Omit<MindPlanGraph, "nodes" | "edges"> & {
@@ -109,10 +102,14 @@ function inChange(node: MindPlanNode, change: string): boolean {
   return activeChange(node) === change || (node.open_revisions ?? []).some((r) => r.change === change);
 }
 
-/** The node as a page returns it: `open_revisions` lean (`{ change, state }`, no deltas or bodies). */
+/** The node as a page returns it: `open_revisions` lean (`{ change, state, live_changed? }`, no deltas or bodies). */
 function pageNode(node: MindPlanNode): MindPlanNode {
   if (!node.open_revisions) return node;
-  const lean = node.open_revisions.map((r) => ({ change: r.change, state: r.state }));
+  const lean = node.open_revisions.map((r) => ({
+    change: r.change,
+    state: r.state,
+    ...(r.live_changed.length ? { live_changed: r.live_changed } : {}),
+  }));
   return { ...node, open_revisions: lean as unknown as MindPlanNode["open_revisions"] };
 }
 
@@ -191,7 +188,15 @@ export function getMindPlanGraph(args: GraphQuery = {}): GraphPage {
   const unfiltered = filtered.length === graph.nodes.length;
   const sorted = filtered.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const slice = sorted.slice(offset, offset + limit);
-  const nodes = keep ? slice.map((n) => projectNode(n, keep)) : slice.map(pageNode);
+  let nodes: Partial<MindPlanNode>[] = keep ? slice.map((n) => projectNode(n, keep)) : slice.map(pageNode);
+  if (keep?.has("decisions")) {
+    // Decisions with their computed status (superseded ones only on request).
+    const index = supersessionIndex(graph);
+    nodes = nodes.map((n, i) => ({
+      ...n,
+      decisions: nodeDecisions(graph, slice[i], { include_superseded: args.include_superseded }, index) as never,
+    }));
+  }
   let edges: GraphPage["edges"];
   let totalEdges: number | undefined;
   if (!omitEdges) {
@@ -215,62 +220,4 @@ export function getMindPlanGraph(args: GraphQuery = {}): GraphPage {
   return page;
 }
 
-/** A Capability row's description is cut to this many characters (the full one comes with orient). */
-export const AREA_DESCRIPTION_CHARS = 60;
 
-export const AREA_COLUMNS = ["id", "title", "description", "interactions", "interfaces", "foundations", "open_bugs"] as const;
-
-/**
- * Every Capability as one compact row: `{ columns, rows, count }`, a row being `[id, title,
- * description (60 characters), interactions, interfaces, foundations, open_bugs]` over the Capability's
- * live members (`areaMembers`): its active Interactions, the Interfaces exposing them, the
- * Foundations they depend on, and the open Bugs affecting any of those. Rows sort by id. Small
- * enough to call before orienting (30 Capabilities stay under 4 KB); pass a row's id as `area`.
- */
-export function listAreas(): Record<string, unknown> {
-  const graph = loadGraph();
-  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  const capabilities = graph.nodes
-    .filter((n) => n.type === "Capability" && !isInactiveNode(n))
-    .sort((a, b) => a.id.localeCompare(b.id));
-  const rows = capabilities.map((j) => {
-    const members = [...areaMembers(graph, j.id)]
-      .map((id) => byId.get(id))
-      .filter((n): n is MindPlanNode => n !== undefined && !isInactiveNode(n));
-    const count = (type: NodeType) => members.filter((n) => n.type === type).length;
-    const memberIds = new Set(members.map((n) => n.id));
-    const openBugs = graph.nodes.filter(
-      (n) => n.type === "Bug" && !isInactiveNode(n) && (n.affects ?? []).some((id) => memberIds.has(id))
-    ).length;
-    const title = j.next?.title ?? j.title;
-    const full = j.next?.description ?? j.description;
-    const description =
-      full.length > AREA_DESCRIPTION_CHARS ? `${full.slice(0, AREA_DESCRIPTION_CHARS - 1).trimEnd()}…` : full;
-    return [j.id, title, description, count("Interaction"), count("Interface"), count("Foundation"), openBugs];
-  });
-  return { columns: AREA_COLUMNS, rows, count: rows.length };
-}
-
-/**
- * Decision records by node (its own, active slot), by change, or for the whole graph.
- * Superseded entries only with `include_superseded`, each naming `superseded_by`.
- */
-export function listDecisionsHandler(args: {
-  node_id?: string;
-  change?: string;
-  include_superseded?: boolean;
-}): Record<string, unknown> {
-  const graph = loadGraph();
-  if (args.node_id) findNode(graph, args.node_id);
-  const decisions = listDecisions(graph, {
-    node_id: args.node_id,
-    change: args.change,
-    include_superseded: args.include_superseded,
-  });
-  return {
-    ...(args.node_id ? { node_id: args.node_id } : {}),
-    ...(args.change ? { change: args.change } : {}),
-    decisions,
-    count: decisions.length,
-  };
-}

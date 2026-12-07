@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Write plumbing keeps the Rules and own-rules Orientation gates and the compact result; planned-edge cleanup, inherited-rules diffs, and implicit orientation are gone.
+- Date: 2026-12-07

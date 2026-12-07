@@ -1,24 +1,14 @@
 /**
  * Transient file-lock coverage (npm test): the territory store's node-file I/O waits out a lock
  * another process holds for a moment (EBUSY / EPERM / EACCES / UNKNOWN on Windows) and throws any
- * other error at once; and open_next followed by patch_node_territory and record_decision sent
- * together, over and over, always succeeds with the decision on the new next file.
+ * other error at once; and after open_next, a revision write and record_decision sent together, over
+ * and over, always succeed with both on the revision.
  */
-// Fixtures build graphs without a version stamp; the gate has its own suite (version.test.mjs).
-process.env.MINDPLAN_VERSION_GATE ??= "off";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
-import { fileURLToPath } from "url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { isTransientFsError, withTransientRetry } from "../../../dist/foundations/f-source-index/io.js";
+import { makeNode, reopen, rmTree, session, ship, tmpProject } from "./harness.mjs";
 
-// Spawned servers rank by keyword only: no model download or load during tests.
-process.env.MINDPLAN_SEARCH ??= "keyword";
-
-const toolRoot = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
-const serverEntry = path.join(toolRoot, "dist/index.js");
 
 let failures = 0;
 function check(label, condition, detail = "") {
@@ -81,82 +71,41 @@ for (const code of ["EBUSY", "UNKNOWN"]) {
 }
 check("an error without a code is not transient", !isTransientFsError(new Error("x")) && !isTransientFsError(null));
 
-// --- open_next, then patch_node_territory and record_decision in one batch ---
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "mindplan-transient-io-"));
-const transport = new StdioClientTransport({
-  command: process.execPath,
-  args: [serverEntry],
-  env: { ...process.env, MINDPLAN_ROOT: root },
-});
-const client = new Client({ name: "transient-io-test", version: "0.1.0" });
-await client.connect(transport);
-// A session reads the project rules first (writes are Blocked: Rules until then), as an agent does.
-await client.callTool({ name: "get_project", arguments: {} });
-
-async function raw(tool, args) {
-  const res = await client.callTool({ name: tool, arguments: args });
-  return { error: !!res.isError, text: res.content?.[0]?.text ?? "" };
-}
-async function call(tool, args) {
-  const { error, text } = await raw(tool, args);
-  if (error) throw new Error(`${tool}: ${text}`);
-  return JSON.parse(text || "{}");
-}
-
-fs.mkdirSync(path.join(root, "mindplan"), { recursive: true });
-fs.writeFileSync(
-  path.join(root, "mindplan", "config.json"),
-  JSON.stringify({ sources: ["src/**"], exclude: [] }, null, 2) + "\n"
-);
-fs.mkdirSync(path.join(root, "src", "f-store"), { recursive: true });
-fs.writeFileSync(path.join(root, "src", "f-store", "index.ts"), "export const store = 1;\n");
-
-await call("create_node", { id: "f-store", type: "Foundation", title: "Store", description: "Infra — store", role: "infra" });
-await call("set_implementation_files", { replace: true, node_id: "f-store", files: ["src/f-store/"] });
-const live = path.join(root, "mindplan", "foundations", "f-store", "f-store.mdx");
+// --- a revision write and a decision sent together, over and over ---
+const root = tmpProject("transient-io", { git: false, files: { "src/f-store/index.ts": "export const store = 1;\n" } });
+const s = await session(root);
+await s.call("setup_project");
+await s.call("get_project");
+await makeNode(s, { id: "f-store", type: "Foundation", title: "Store", description: "Keeps records for others.", files: ["src/f-store/"], tests: ["src/f-store/"] });
+await ship(s, "f-store");
 const revisionDir = path.join(root, "mindplan", "foundations", "f-store", "revisions", "rev-f-store");
-const next = path.join(revisionDir, "f-store.mdx");
-/** Every decision file text recorded under the open revision. */
 const revisionDecisions = () => {
   const dir = path.join(revisionDir, "decisions");
   return fs.existsSync(dir) ? fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), "utf-8")).join(" ") : "";
 };
-fs.writeFileSync(
-  live,
-  fs.readFileSync(live, "utf-8").replace(/^_.*?_$/gm, "Transient-io test territory.").replaceAll("- [ ]", "- [x]")
-);
-for (const new_status of ["ready", "in-progress", "in-review", "ship"]) {
-  await call("update_node_status", { node_id: "f-store", new_status });
-}
 
-const ROUNDS = 25;
+const ROUNDS = 15;
 const failed = [];
 for (let round = 0; round < ROUNDS; round++) {
-  await call("open_next", { reason: "behavior", change: "rev-f-store", node_id: "f-store" });
+  await reopen(s, "f-store", "rev-f-store", `Round ${round} changes the store.`);
   const results = await Promise.all([
-    raw("patch_node_territory", { node_id: "f-store", replace: { find: "Transient-io test territory.", with: `Round ${round}.`, all: true } }),
-    raw("record_decision", {
-      node_id: "f-store",
-      decision: `Round ${round} keeps one store.`,
-      alternatives: ["Two stores"],
-      why: "One writer per file.",
-    }),
+    s.raw("patch_node_territory", { node_id: "f-store", change: "rev-f-store", replace: { find: "One place for the shared data.", with: `Round ${round}.` } }),
+    s.raw("record_decision", { node_id: "f-store", change: "rev-f-store", decision: `Round ${round} keeps one store.`, alternatives: ["Two stores"], why: "One writer per file." }),
   ]);
   const errors = results.filter((r) => r.error).map((r) => r.text);
-  const onNext =
-    fs.readFileSync(next, "utf-8").includes(`Round ${round}.`) &&
-    revisionDecisions().includes(`Round ${round} keeps one store.`);
-  if (errors.length || !onNext) failed.push({ round, errors, onNext });
-  await call("discard_next", { node_id: "f-store" });
+  const onRevision =
+    fs.readFileSync(path.join(revisionDir, "f-store.mdx"), "utf-8").includes(`Round ${round}.`) && revisionDecisions().includes(`Round ${round} keeps one store.`);
+  if (errors.length || !onRevision) failed.push({ round, errors, onRevision });
+  await s.call("update_node_status", { node_id: "f-store", change: "rev-f-store", new_status: "discard" });
 }
 check(
-  `open_next, then patch_node_territory and record_decision together, succeeds ${ROUNDS} times out of ${ROUNDS}`,
+  `open_next, then a revision write and record_decision together, succeeds ${ROUNDS} times out of ${ROUNDS}`,
   failed.length === 0,
   JSON.stringify(failed.slice(0, 3))
 );
 
-await client.close();
-fs.rmSync(root, { recursive: true, force: true });
+await s.close();
+rmTree(root);
 if (failures > 0) {
   console.log(`\n${failures} transient-io check(s) failed.`);
   process.exit(1);

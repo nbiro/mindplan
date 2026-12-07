@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The vocabulary drops the review state, mirror twin, planned edges, inherited rules, churn and split counts, and revision conflicts; it adds live_changed, wider bases, and change-log entries.
+- Date: 2026-12-07

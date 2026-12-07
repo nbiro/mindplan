@@ -4,7 +4,7 @@
  * Foundation's contract, claims a new migration or schema file, has more dependents than the
  * configured blast radius, or adds or removes a `depends_on` edge of a shipped node. Such a
  * revision warns while no decision is recorded for it and is `Blocked: Decision` on its move to
- * `in-review`. Any other revision is never gated.
+ * `ship`. Any other revision is never gated.
  *
  * A shipped node may hold several open revisions, one per change: every function here takes an
  * optional `change` naming the revision it judges (`withRevision` gives the live-plus-revision
@@ -191,10 +191,8 @@ function triggersOf(s: Subject, ctx: DecisionContext): DecisionTrigger[] {
   const dependents = blastRadiusDependents(s.graph, node.id).affected.filter(
     ({ node: n }) => !isRetired(n)
   );
-  // A pre-ship Foundation's concentration is the fan-in signal's (f-fan-in): only a split or a
-  // keep_whole decision answers it, so any decision must not clear it here.
-  const preShipFoundation = node.type === "Foundation" && !node.shipped_at;
-  if (!preShipFoundation && dependents.length > ctx.settings.blast_radius) {
+  // Only reopening shipped work is gated on its reach (SPEC §5.3); a first build is not.
+  if (node.shipped_at && node.next && dependents.length > ctx.settings.blast_radius) {
     triggers.push({
       kind: "blast_radius",
       message: `has ${dependents.length} dependents (more than the blast_radius setting of ${ctx.settings.blast_radius})`,
@@ -408,14 +406,14 @@ export function decisionWarnings(
     const gap = decisionGap(graph, node, ctx, c);
     if (!gap) continue;
     out.push(
-      `decision: ${describeTriggers(gap, node)}; record the choice and the alternative you rejected with record_decision before in-review.`
+      `decision: ${describeTriggers(gap, node)}; record the choice and the alternative you rejected with record_decision before ship.`
     );
   }
   return out;
 }
 
 /**
- * The in-review gate: `Blocked: Decision` with the `record_decision` call when a decision is
+ * The ship gate: `Blocked: Decision` with the `record_decision` call when a decision is
  * missing for the revision of `change` (see `subjectOf` for an omitted `change`).
  */
 export function assertDecisionForReview(

@@ -74,12 +74,16 @@ function collectGitVisibleFiles(cwd: string): string[] | null {
 
   const tracked = git(["ls-files", "-z"], cwd);
   const untracked = git(["ls-files", "-z", "--others", "--exclude-standard"], cwd);
+  // A tracked file deleted in the working tree (not yet staged) is gone: it needs no owner.
+  const deleted = git(["ls-files", "-z", "--deleted"], cwd);
+  const gone = new Set((deleted ?? "").split("\0").filter(Boolean).map(toPosix));
   const paths = new Set<string>();
   for (const blob of [tracked, untracked]) {
     if (!blob) continue;
     for (const entry of blob.split("\0")) {
       if (!entry) continue;
-      paths.add(toPosix(entry));
+      const p = toPosix(entry);
+      if (!gone.has(p)) paths.add(p);
     }
   }
   return [...paths];

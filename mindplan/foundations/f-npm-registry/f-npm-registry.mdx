@@ -6,8 +6,6 @@ title: "npm registry adapter"
 description: "Adapter — npm registry + Trusted Publishing (OIDC) for mindplan-mcp releases without long-lived NPM_TOKEN."
 state: stable
 shipped_at: 2026-10-25T20:14:43.831Z
-revisions: 2
-churn: 1.104
 created_at: 2026-07-19T20:19:03.811Z
 updated_at: 2026-10-25T20:14:43.831Z
 implements:
@@ -34,7 +32,7 @@ npm Trusted Publishing is normally configured on an **already-published** packag
 
 `i-npm-publish` depends on this Foundation for registry identity and the documented OIDC contract — not for a completed npm UI binding.
 
-## Shared Substrate Spec
+## Contract
 
 ### Package identity
 
@@ -77,6 +75,3 @@ Package: `src/foundations/f-npm-registry/`. Docs + contract only for ship; no ru
 - Manual OTP path remains documented for first publish
 - Ship does **not** require a live Trusted Publisher on npmjs.com
 
-## Attachments
-
-Optional: screenshots of npm Trusted Publisher UI under `attachments/` (after binding exists).

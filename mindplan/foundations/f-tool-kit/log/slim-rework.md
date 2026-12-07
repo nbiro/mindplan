@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Reply paging, budgets, session cursors and the verbose and drift switches are gone; a tool definition is its kind, title, description, gate opt-out, and input schema.
+- Date: 2026-12-07

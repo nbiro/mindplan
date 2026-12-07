@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Mounts exactly sixteen tools; drops drift, verbose, reply budget and paging, upgrade/doctor/export tools; the version gate exempts only get_project, get_spec, run_check, setup_project.
+- Date: 2026-12-07

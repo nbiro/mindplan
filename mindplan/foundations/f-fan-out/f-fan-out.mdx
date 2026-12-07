@@ -3,12 +3,10 @@ id: f-fan-out
 type: Foundation
 title: "Fan-out signal"
 description: "Infra — counts the other unshipped changes a pre-ship node depends_on and words the fan-out warning that suggests inverting it onto a Foundation contract."
-state: stable
+state: deprecated
 shipped_at: 2026-11-03T08:20:35.937Z
-revisions: 2
-churn: 1.945
 created_at: 2026-10-31T20:45:24.389Z
-updated_at: 2026-11-03T08:20:35.937Z
+updated_at: 2026-12-07T15:34:05.377Z
 depends_on:
   - f-compiler-rules
   - f-domain-model
@@ -32,7 +30,7 @@ role: infra
 
 Infra — flags a planned node that has to know every feature of a kind. In a real project a planned "delete a site" action depended on nodes in four other unbuilt changes (billing, site analytics, the AI builder, site teams), because erasing a site had to clean up after each of them, so every new feature that stores per-site data would have had to edit its plan too. Every `depends_on` edge was individually correct and the hotspot signal only looks at shipped nodes, so nothing flagged it. This Foundation counts how many other unshipped changes a pre-ship node reaches through `depends_on` and, past a threshold, words a warning that suggests the fix: invert the design so the features meet a contract on a shared Foundation (a schema convention, or a lifecycle record they react to), enforced by a node rule and a test, and the node depends on none of them. It is its own Foundation, not another open–closed signal in `f-compiler-rules`, so this feature leaves that hotspot closed. It is graph facts only, and it only ever warns.
 
-## Shared Substrate Spec
+## Contract
 
 Intended files: `src/foundations/f-fan-out/` (`fan-out.ts`, `index.ts`).
 
@@ -60,6 +58,3 @@ Depends on: `f-domain-model`, `f-source-index`, `f-compiler-rules`.
 - The warning text matches the wording above
 - Verified via `npm test` (`src/foundations/f-test-harness/fan-out.test.mjs`)
 
-## Attachments
-
-_None._

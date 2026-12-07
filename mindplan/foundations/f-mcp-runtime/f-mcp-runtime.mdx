@@ -2,17 +2,11 @@
 id: f-mcp-runtime
 type: Foundation
 title: "MCP runtime"
-description: "Assembler — process boot (CLI or MCP mode); mounts if-cli / if-mcp-tools; reports the package version; serves a short pointer (get_project first, the graph's purpose, the planning duty, tools-only writes, run_check before handoff); attaches lean drift."
+description: "The mindplan-mcp process entry: starts the MCP stdio server (or the CLI when given arguments), announces the package version and the short get_project pointer, mounts the tools, and logs every exit to stderr."
 state: stable
-shipped_at: 2026-11-09T19:38:24.342Z
-revisions: 28
-churn: 6.443
-churn_behavior: 2.95
+shipped_at: 2026-12-07T15:43:55.683Z
 created_at: 2026-07-15T18:51:31.349Z
-updated_at: 2026-11-09T19:38:24.342Z
-split_at: 21
-split_into:
-  - f-orientation-ledger
+updated_at: 2026-12-07T15:43:55.683Z
 depends_on:
   - f-framework-docs
   - f-graph-search
@@ -22,10 +16,8 @@ implements:
   - src/foundations/f-mcp-runtime/
   - src/index.ts
 tests:
-  - src/foundations/f-test-harness/agent-guidance.test.mjs
-  - src/foundations/f-test-harness/search-index.test.mjs
-  - src/foundations/f-test-harness/smoke.mjs
   - src/foundations/f-test-harness/version.test.mjs
+  - src/foundations/f-test-harness/worktree-root.test.mjs
 role: assembler
 ---
 
@@ -33,49 +25,24 @@ role: assembler
 
 ## Purpose
 
-Assembler — the `mindplan-mcp` process entry. Selects CLI vs MCP stdio mode, creates the MCP server and stdio transport, and mounts `if-cli` and `if-mcp-tools`. In MCP mode the server announces a **short** `instructions` pointer: call `get_project` before the first answer or code change and follow what it returns; the graph's purpose (the product grows by addition: the next feature is new nodes and links, not reopened shipped ones); the planning duty (a new behavior is a new node, created before its files are claimed; update the nodes a change touches), worded as in the `MINDPLAN.md` stub and the playbook; write `mindplan/` only through the tools (reading its files directly is fine); `run_check` must pass before handing work off. It prescribes no per-action calls and no mandatory skill load. It does **not** embed the playbook, project description, or rules bodies — those would bloat instructions and go stale across a long session. It also keeps the drift report small: a result carries the number of drifting paths and only the ones this session was not shown yet.
+The Assembler that turns the package into a running process. With no command-line argument it serves MCP over stdio for one agent session; with any argument it hands over to the CLI. It composes the MCP tools Interface and the CLI Interface and owns nothing a person would recognize on its own.
 
-The version the server reports on `initialize` is read from the package's own `package.json`, never typed into source: a second copy of the version string drifts the first time the package is bumped, and a host that logs `serverInfo.version` would then name a release that does not exist. The per-tool descriptions (`if-mcp-tools`) describe their tool only.
+## Contract
 
-## Shared Substrate Spec
-
-Package: `src/foundations/f-mcp-runtime/`
-
-- `server.ts` — process boot only: mode select, `McpServer` + transport, register tools, CLI dispatch
-- Export `SERVER_INSTRUCTIONS` — short pointer: call `get_project` first and follow what it returns; the graph's purpose (the product grows by addition: the next feature is new nodes and links, not reopened shipped ones), stated here because it reaches the agent before `get_project` does; the planning duty, worded as in the stub and the playbook; `mindplan/` written only through the tools (reads are fine); `run_check` before handoff. It prescribes no per-action calls
-- Boot creates no directory: `mindplan/` exists only after `setup_project`, so `graphStatus` (`f-graph-migrations`) can tell a repo without a graph from one with an empty graph
-- Export `readPackageVersion()` — reads `version` from the package's `package.json` (resolved relative to the compiled module, so it works from `dist/` in a consumer's `node_modules`), and `McpServer` is constructed with `{ name: "mindplan", version: readPackageVersion() }`. Falls back to `"0.0.0"` with a stderr note if the file is unreadable; boot never fails over it
-- `with-drift.ts` — Assembler helper so `if-mcp-tools` can attach drift without importing a non-exposed Interaction (legal because check depends_on this Assembler). `withDrift(payload, { full? })` attaches `drift`: by default the lean form from `i-check-integrity` (`leanDrift`: `{ count, new_since_last_reply }`, the paths this session was not shown yet); with `full` (orient_for_work `sections: ["drift"]`) the full list (`fullDrift`); with config `replies.legacy` the 0.22 report scoped to the node the payload is about (`node_id`, orient `focus`, link ends, created node) via `buildDriftReport({ nodeIds })`
-- Always pass `{ instructions: SERVER_INSTRUCTIONS }`
-- MUST NOT register MCP tools, parse CLI flags, or implement orient/steer/export/init/check handlers
-- MUST NOT load or append `mindplan/project.md` or the playbook body into instructions
-- MUST NOT write to stdout in MCP mode (stdio transport); diagnostics go to stderr. `guardStdout()` runs first in MCP mode and points `console.log`, `info`, `debug`, and `warn` at stderr, so a dependency's log line (the embedding model) cannot corrupt a message
-- Calls `enableOrientationGate()` (`f-orientation-ledger`) before registering tools: in MCP mode writes on a node wait for its orientation; the CLI never enables it
-- After `server.connect`, starts `warmSearchIndex(projectRoot(), loadForSearch, territoryBodyReader())` (`f-graph-search`) without awaiting it: the search model loads and the graph is indexed in the background, and no tool call waits on it. `loadForSearch` drains the legacy files its graph load removed and reports them on stderr, so they never land in an unrelated tool call's `changed_files`
-
-Depends on: `f-territory-store`, `f-framework-docs`, `f-graph-search`, `f-orientation-ledger`. Mounts Interfaces that `depends_on` this Foundation: `if-mcp-tools`, `if-cli`.
-
-## Graph root per call
-
-Drift and the search warm-up use the root of the call they serve; the server warms only its own root at boot and builds another root's caches on first use.
+- **Mode.** No argument: an MCP server over stdio. Any argument: the CLI, which needs no MCP session and passes no gate.
+- **Identity.** The server announces itself as `mindplan` with the version read from the package's own manifest, so the version is never typed twice; an unreadable manifest gives `0.0.0` and a note on stderr, and boot does not fail over it.
+- **Instructions.** On every connect the server sends a short pointer and nothing else: call `get_project` before the first answer or code change and follow what it returns; the graph exists so the product grows by addition; a new behavior is a new node, created and linked before its files are claimed, and the nodes a change alters are updated; the planning tree is written only through the tools, while reading it is free; `run_check` passes before handoff. It never embeds the playbook, the project description, or the rules.
+- **Tools and gates.** It mounts the MCP tools and, in MCP mode only, turns on the per-session memory of delivered rules, so writes wait for the project and node rules. The CLI keeps no such memory.
+- **Lazy start.** Nothing before the `initialize` reply reads the graph, and boot creates no directory: a planning tree appears only through `setup_project`.
+- **Clean channel.** stdout carries only the protocol: every console message, from any module, goes to stderr.
+- **Exits.** An uncaught error or unhandled rejection logs a fatal line with the message and stack to stderr and exits 1. `SIGINT` and `SIGTERM` log the reason and exit 0. stdin closing is logged; before `initialize` it ends the process with 0.
+- **Start time.** It records when the process started, for the health report.
 
 ## Acceptance Criteria
 
-- MCP `initialize` instructions equal the short pointer constant
-- Instructions contain neither the playbook body nor `mindplan/project.md` content
-- Boot never fails over a missing brief or playbook file
-- Drift on a result about one node lists that node's files and counts the others
-- `initialize` reports `serverInfo.version` equal to the `version` field of the repo's `package.json`, and `server.ts` contains no literal version string
-- The instructions pointer names `get_project`, states the graph's purpose (growth by addition), and carries the planning duty (`agent-guidance.test.mjs` checks the purpose)
-- Starting the server in a directory without `mindplan/` creates nothing
-- The smoke test asserts the version match
-- In MCP mode a console.log from any module reaches stderr, not the stdio channel
-- The server answers tool calls while the search model is still loading (keyword-only until it is ready)
-
-## Attachments
-
-_None._
-
-## Startup and health
-
-`initialize` is answered before any graph load, migration check, or model load. The process installs `uncaughtException` and `unhandledRejection` handlers that write the reason to stderr (`mindplan-mcp: fatal: …`) before exiting, and logs the exit code and reason on any early exit. It records its start time and the duration of each graph load for `doctor`.
+- `initialize` reports the server version equal to the package manifest's version.
+- The `initialize` instructions equal the short pointer: they name `get_project`, growth by addition, the planning duty, tools-only writes, and `run_check`, and contain neither the playbook nor the project brief.
+- Starting the server in a folder without a planning tree creates nothing.
+- A console log from any module during an MCP session reaches stderr, never stdout.
+- A crash after `initialize` logs a fatal line to stderr and exits 1; `SIGTERM` logs the reason and exits 0.
+- Running the binary with a command (for example `mindplan-mcp check`) runs the CLI, not the server.

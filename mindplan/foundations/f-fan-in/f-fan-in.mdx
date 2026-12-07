@@ -3,12 +3,10 @@ id: f-fan-in
 type: Foundation
 title: "Fan-in signal"
 description: "Infra — flags a pre-ship Foundation with more direct dependents than decisions.blast_radius, grouped by the Capability they belong to, and words the fan-in warning that points at a per-area split."
-state: stable
+state: deprecated
 shipped_at: 2026-11-09T19:38:24.706Z
-revisions: 1
-churn: 1
 created_at: 2026-11-09T19:18:40.269Z
-updated_at: 2026-11-09T19:38:24.706Z
+updated_at: 2026-12-07T15:34:05.329Z
 role: infra
 aliases:
   - "fan-in"
@@ -35,7 +33,7 @@ Infra — flags a pre-ship Foundation with more direct dependents than decisions
 
 Infra — flags a planned Foundation that every area depends on. In a real session a draft database Foundation had 18 dependents across 6 Capabilities, and the only signal was the decision gate's blast-radius warning, which any recorded decision cleared: a vendor-stack decision that merely listed the node silenced it, and its wording ("record the choice") steered toward documenting instead of restructuring. Hotspot detection needs ship history, so it says nothing before the first ship. This Foundation counts a pre-ship Foundation's direct dependents, groups them by the Capability they belong to (the grouping that found the right per-area split), and words a `fan-in:` warning that points at that split. Only a split that brings the count down, or a `keep_whole` decision held by the node, clears it. It is its own Foundation beside `f-fan-out`, not another signal in `f-compiler-rules`, so this feature leaves that hotspot closed except for one guard in the decision gate. It is graph facts only, and it only ever warns.
 
-## Shared Substrate Spec
+## Contract
 
 Intended files: `src/foundations/f-fan-in/` (`fan-in.ts`, `index.ts`).
 
@@ -66,8 +64,3 @@ Depends on: `f-domain-model`, `f-source-index`, `f-compiler-rules`.
 - `orient_for_work({ node_id, depth: "full" })` on the pre-ship Foundation carries `stability.fan_in` 18, `fan_in_groups`, and `fan_in_warning` equal to the check's line
 - Verified via `npm test` (`src/foundations/f-test-harness/fan-in.test.mjs`)
 
-## Attachments
-
-_Schemas, OpenAPI exports, ER diagrams, design tokens, etc. go in `attachments/`._
-
-{/* This file is MDX. MindPlan standard components (AtomicOp, AcceptanceCriteria, Attachment, StateBadge, DependsOn, BelongsTo) may be used here; see SPEC.md §6.4. */}

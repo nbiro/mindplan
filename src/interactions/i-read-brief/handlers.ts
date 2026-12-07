@@ -1,6 +1,6 @@
 /**
  * Read the project brief — owned by i-read-brief: get_project (playbook, description, rules, check
- * sentence, version) and get_rules (versioned). get_spec is in spec.ts.
+ * sentence, version; `rules_only` for the rules alone). get_spec is in spec.ts.
  */
 
 import { loadProjectBrief } from "../../foundations/f-territory-store/project.js";
@@ -65,17 +65,20 @@ function loadBundledPlaybook(): string {
 
 /** Names the integrity check where an agent cannot miss it: get_project is read first. */
 export const CHECK_HINT =
-  "Run the check with the run_check tool (CLI: mindplan-mcp check) before self-ready, in-review, ship / resolved, " +
-  "and before saying the work is done. It must pass; moves to in-review and ship also run its import and ownership rules on the node's files.";
+  "Run the check with the run_check tool (CLI: mindplan-mcp check) before moving a plan to ready, before ship or a Bug's resolved, " +
+  "and before saying the work is done. It must pass.";
 
 /**
- * Project brief (description + rules) plus the bundled systems dialect (playbook).
- * `rules_version` tags the rules, so the first `get_rules` of a session can already pass it.
- * `version` is the graph status warning (setup, upgrade, or an older server), absent when current.
- * `restart` says the package was replaced under this running server, absent otherwise.
- * Call before the first answer or code change; call again after description/rules change.
+ * Project brief (description + rules) plus the bundled playbook (SPEC §9.3 get_project). With
+ * `rules_only`, `{ path, rules, rules_version }`. Either records the rules as delivered.
  */
-export function getProject(): Record<string, unknown> {
+export function getProject(args: { rules_only?: boolean } = {}): Record<string, unknown> {
+  if (args.rules_only) {
+    const brief = loadProjectBrief();
+    const rules_version = rulesVersion(brief.rules);
+    recordProjectRulesServed(rules_version);
+    return { path: brief.path, rules: brief.rules, rules_version };
+  }
   const payload = projectPayload();
   recordProjectRulesServed(payload.rules_version);
   return payload;
@@ -99,21 +102,3 @@ export function projectPayload(): Record<string, unknown> & { rules_version: str
   };
 }
 
-/**
- * Mandatory project rules only — the explicit re-read (after a context summary, or a missed push).
- * `{ path, rules, rules_version }`; with a `known_version` equal to the current tag, the text is
- * left out: `{ path, rules_version, unchanged: true }`.
- */
-export function getRules(args: { known_version?: string } = {}): Record<string, unknown> {
-  const brief = loadProjectBrief();
-  const rules_version = rulesVersion(brief.rules);
-  recordProjectRulesServed(rules_version);
-  if (args.known_version !== undefined && args.known_version === rules_version) {
-    return { path: brief.path, rules_version, unchanged: true };
-  }
-  return {
-    path: brief.path,
-    rules: brief.rules,
-    rules_version,
-  };
-}

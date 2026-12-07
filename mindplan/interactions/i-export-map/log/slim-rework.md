@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The export_mindplan_view MCP tool is gone; the map is rendered only by the CLI view command, without decision counts or a result budget.
+- Date: 2026-12-07

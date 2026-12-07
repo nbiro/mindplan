@@ -2,14 +2,11 @@
 id: i-read-brief
 type: Interaction
 title: "Read the brief"
-description: "Agent reads the playbook, product description, and project rules once per session (get_project, re-read with get_rules; in Claude Code the SessionStart hook also injects them), SPEC sections by topic, and the skills served by the running server."
+description: "Agent reads the playbook, product description, and project rules (get_project), one part of the specification or a skill (get_spec), and in Claude Code gets the same brief at session start."
 state: stable
-shipped_at: 2026-11-24T18:55:36.281Z
-revisions: 5
-churn: 3.448
-churn_behavior: 1
+shipped_at: 2026-12-07T15:43:57.042Z
 created_at: 2026-10-31T11:58:04.718Z
-updated_at: 2026-11-24T18:55:36.281Z
+updated_at: 2026-12-07T15:43:57.042Z
 belongs_to:
   - j-territory-sdlc
 depends_on:
@@ -20,10 +17,7 @@ depends_on:
 implements:
   - src/interactions/i-read-brief/
 tests:
-  - src/foundations/f-test-harness/agent-guidance.test.mjs
   - src/foundations/f-test-harness/claude-plugin.test.mjs
-  - src/foundations/f-test-harness/rules-version.test.mjs
-  - src/foundations/f-test-harness/smoke.mjs
   - src/foundations/f-test-harness/version.test.mjs
 ---
 
@@ -31,37 +25,45 @@ tests:
 
 ## Purpose
 
-Gives the agent the systems dialect (playbook), the product description, and the mandatory project rules at session start, the rules again before each action (as a cheap `unchanged` reply when they still hold), and one SPEC section at a time from the running package, so rules are looked up instead of guessed.
+Give an agent the standing context of the project before it answers or writes anything: the playbook, the product description, and the project rules, with a version notice when the graph needs attention. Let it read one part of the specification, or a skill, from the running server instead of guessing or reading a stale copy. In Claude Code, put the same brief into a new session's context on its own.
 
 ## Actor & Trigger
 
-Agent calls `get_project` before the first answer or code change in a session, `get_rules` before each action, `get_spec` when it needs a specific MindPlan rule, and `get_skill` when the playbook or server instructions route it to a skill.
+- **Actor:** a coding agent over MCP; Claude Code's session-start hook, through the CLI.
+- **Trigger:** `get_project` at the start of a session and after a context summary; `get_spec` when the agent needs one rule; `mindplan-mcp hook session-start` when a Claude Code session starts, is cleared, or is compacted.
 
-## PRD / Execution Logic
+## Behavior
 
-Intended files: `src/interactions/i-read-brief/` (`handlers.ts`, `spec.ts`, `skills.ts`, `tools.ts`).
+**`get_project`**
 
-- `get_project` returns `{ path, description, rules, rules_version, playbook, check, version?, restart? }`: the bundled playbook (`templates/agent/playbook.md`), the brief from `mindplan/project.md`, the rules tagged with `rulesVersion` (`f-plan-views`), a `check` sentence naming `run_check` and the merge gate, `version` only when `graphStatus()` (`f-graph-migrations`) is not `current`: its warning, which names `setup_project`, `upgrade_project`, or the package to upgrade to, and `restart` only when the package installed under the running server differs from the one it booted: `packageRoot()`'s `package.json` is read fresh on every call and compared with `packageVersion()` (cached at boot), so an `npm install` that replaced the package under a running server is noticed. `restart` names both versions, says the running server's answers (`version` included) come from the version it booted, and tells the agent to have the MCP server restarted and call `get_project` again. It is advice only: no tool is gated on it, and an unreadable `package.json` gives none. The call records the rules as served to this session (`recordProjectRulesServed`, `f-orientation-ledger`), which is what lets the project rules gate (`Blocked: Rules`, `f-plan-writes`) pass for every later write
-- `get_rules({ known_version? })` returns `{ path, rules, rules_version }`, or `{ path, rules_version, unchanged: true }` when `known_version` still matches, and records the rules as served. It is the explicit re-read: after a context summary, or when a reply's `project_rules` push was missed. Nothing requires it before each action: the gate needs the rules read once per session, and replies that orient and write results push them when they change
-- `get_spec({ topic? })` serves one part of the running package's SPEC.md by stable topic id (`SPEC_TOPICS`, matched by heading text without section numbers) or by tool name; without a topic it lists them; an unknown topic is Blocked and lists the valid ones (`findPackageFile` locates the bundled files)
-- `get_skill({ name?, file? })` (`skills.ts`) serves the bundled skills under `templates/agent/skills/<name>/`: without `name` it lists `{ name, description, files }` for each (description from the SKILL.md frontmatter); with `name` it returns `{ name, text, files }`, `text` being SKILL.md without its frontmatter and `files` the other files in the folder; with `file` it returns `{ name, file, text }` for that file. An unknown name or file is Blocked and lists the valid ones; a `file` that leaves the folder is Blocked
-- **Session start (`session-start.ts`).** `sessionStartContext(input, root)` answers the Claude Code `SessionStart` hook (`mindplan-mcp hook session-start`, `if-cli`, wired by `if-claude-plugin`). For `source` `startup`, `clear`, or `compact` in a root that has `mindplan/` (the process root: `MINDPLAN_ROOT`, else cwd; the plugin's launcher runs it in the project directory), it returns `{ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } }`. `additionalContext` (`renderBrief`) is the `get_project` payload as Markdown, most binding first. It opens with one line saying that the server's write gate still needs `get_project` or `get_rules` once in this session. Then come the `version` warning when the graph needs setup or an upgrade, the `restart` notice, the project rules under their `rules_version`, the description, the `check` sentence, and the playbook. The playbook is replaced by a one-line pointer to `get_project` when including it would make the context longer than `BRIEF_BUDGET` (9,500 characters), because Claude Code caps hook context at 10,000 and swaps a longer one for a file preview. It is built by the same function `get_project` uses, so the two cannot drift. `resume` and `fork` return null, because the context still holds the brief. So do a root without `mindplan/`, malformed input, and an unreadable brief: the hook prints nothing. It does not record the rules as served (d-hook-brief-not-gate). `handlers.ts` splits `projectPayload()` (the payload, unrecorded) out of `getProject()` for it. The `hook` topic of `get_spec` names SPEC §9.8's heading, `Claude Code hooks and plugin`
-- All four are reads with no drift, no orientation gate, and `gate: false`: they answer before setup and upgrade
+- Returns `{ path, description, rules, rules_version, playbook, check, version?, restart? }`. `rules_version` is the first 12 hex characters of the SHA-256 of the rules. `check` is a fixed sentence naming `run_check` and when to run it. The playbook is the one shipped with the running package.
+- `version` appears when the graph is not current (needs setup, a migration, or a newer server) and names the fix. `restart` appears when a different package version was installed under the running server, and asks the user to restart it.
+- `rules_only: true` returns only `{ path, rules, rules_version }`.
+- Both forms record the project rules as delivered to this session, which lifts `Blocked: Rules` for later writes. A missing brief returns empty description and rules.
+- It passes the version gate, so it answers on a graph that needs setup or migration.
 
-Depends on: `f-plan-views`, `f-graph-migrations`, `f-tool-kit`, `f-orientation-ledger`.
+**`get_spec`**
+
+- Without `topic`: the list of topic ids with titles, the tool names that have an entry, and the bundled skills with their descriptions and supporting files.
+- `topic` as a stable id (`concepts`, `glossary`, `lifecycle`, `revisions`, `refactoring`, `check`, `gates`, `errors`, and the others the list shows) returns the matching sections of the running package's specification, found by heading text, so renumbering sections does not change a topic. A tool name returns that tool's entry.
+- `topic: "skill:<name>"` returns the skill's text and its supporting files; with `file`, one supporting file.
+- Every reply carries the package `version`. An unknown topic, skill, or file is `Blocked:` and lists the valid ones; `file` without a skill topic is `Blocked:`.
+- It passes the version gate.
+
+**Session brief (Claude Code)**
+
+- For `source` `startup`, `clear`, or `compact`, in a project that has a planning tree, the hook answers with the `get_project` payload as Markdown, most binding first: a line telling the agent to call `get_project` before its first write, the version and restart notices, the project rules under their `rules_version`, the description, the check sentence, then the playbook.
+- The brief stays within 9,500 characters. Past that it is cut from the end: the playbook first, then the description and check sentence, then rules from the last one backwards, whole rules only. Each cut leaves one line naming what is missing and that `get_project` returns it.
+- The hook does not record the rules as delivered, so the first write of the session still needs `get_project`.
+- Any other source, no planning tree, malformed input, or an unreadable brief: the hook prints nothing.
 
 ## Acceptance Criteria
 
-- `get_rules` returns the current rules, path, and `rules_version`; with the current tag as `known_version` it returns `unchanged: true` without the text, under 150 bytes; after `patch_project_rules` the tag changes
-- `get_project` returns the playbook, brief, `rules_version`, and a `check` sentence naming `run_check`; its `version` names `setup_project` without a graph, `upgrade_project` for a graph behind the server, and the package for a stamp ahead of it, and is absent when current; it answers in every state
-- In a fresh session a write before `get_project` is `Blocked: Rules`; after `get_project` (or `get_rules`) alone the same write passes the rules gate
-- `get_project` has no `restart` while the installed package is the one the server booted; after the package's `package.json` version changes under a running server, `get_project` returns `restart` naming the installed and the running version, with or without a graph
-- `get_skill()` lists `plan-project` and `define-entities`; `get_skill({ name: "plan-project" })` returns its text without frontmatter; `get_skill({ name: "define-entities", file: "examples.md" })` returns that file; an unknown name, an unknown file, or a `../` path is Blocked
-- `get_spec({ topic: "territory-shape" })` returns under 3 KB with the generated shape table; every topic resolves against the bundled SPEC.md; an unknown topic is Blocked and lists the valid ones
-- `sessionStartContext` for `startup`, `clear`, or `compact` in a graph returns `additionalContext` holding the gate line first, the rules text, `rules_version`, and the playbook; with rules long enough to pass `BRIEF_BUDGET` it keeps every rule, stays within 10,000 characters, and names the left-out playbook; for `resume` it returns null; without `mindplan/` it returns null; for a graph behind the server it carries the version warning naming `upgrade_project`
-- After `sessionStartContext`, a write in a fresh MCP session before `get_project` is still `Blocked: Rules`
-- Verified via `npm test`
-
-## Attachments
-
-_None._
+- `get_project` returns the description, rules, `rules_version`, playbook, and check sentence; a write that was `Blocked: Rules` succeeds after it.
+- `get_project({ rules_only: true })` returns only path, rules, and `rules_version`, and also lifts `Blocked: Rules`.
+- On a graph that needs setup, `get_project` and `get_spec` answer, and `get_project` carries `version` naming `setup_project`.
+- When the installed package version differs from the running one, `get_project` carries `restart`.
+- `get_spec()` lists topics, tool names, and skills; `get_spec({ topic: "revisions" })` returns the revisions sections; `get_spec({ topic: "run_check" })` returns that tool's entry; an unknown topic is `Blocked:` with the valid ids.
+- `get_spec({ topic: "skill:define-entities" })` returns the skill text and its file list; an unknown file is `Blocked:` with the valid files.
+- The session-start hook with `source: "startup"` prints a brief of at most 9,500 characters, rules before the description and playbook; with `source: "resume"` it prints nothing.
+- A brief over the cap ends with a line per cut part naming `get_project`; rules are never cut mid-rule.

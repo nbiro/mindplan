@@ -2,21 +2,15 @@
 id: f-domain-model
 type: Foundation
 title: "Domain model"
-description: "Infra — node types and edges (with `mounts`), planned edges, implements claims, attributed files, `added_claims`, `tests`, Foundation roles, rules and decision types, change ids that group open revisions, and the revision count with the last split."
+description: "Infra — the shared vocabulary of the graph: node types, states and their legal moves, edge types, Foundation roles, the node record, open revisions, decisions, and change-log entries."
 state: stable
-shipped_at: 2026-11-07T22:43:24.447Z
-revisions: 21
-churn: 12.279
+shipped_at: 2026-12-07T15:43:54.760Z
 created_at: 2026-07-15T18:51:11.938Z
-updated_at: 2026-11-07T22:43:24.447Z
+updated_at: 2026-12-07T15:43:54.760Z
 implements:
   - src/foundations/f-domain-model/
 tests:
-  - src/foundations/f-test-harness/change-neighbors.test.mjs
-  - src/foundations/f-test-harness/node-tests.test.mjs
-  - src/foundations/f-test-harness/open-closed.test.mjs
-  - src/foundations/f-test-harness/planned-wiring.test.mjs
-  - src/foundations/f-test-harness/smoke.mjs
+  - src/foundations/f-test-harness/lifecycle.test.mjs
   - src/foundations/f-test-harness/version.test.mjs
 role: infra
 ---
@@ -25,75 +19,36 @@ role: infra
 
 ## Purpose
 
-Infra — shared TypeScript taxonomy for MindPlan nodes, edges, pipeline states, the standing next-file `mirror` twin, open evolutions, per-node rules, and decision records. `node.next` means an open evolution only; a standing twin does not populate it. Rules are prose attached to a node but are not frontmatter: they live in the node's `## Rules` body section (owned by `f-territory-store`), so the §9 frontmatter schema and `GRAPH_VERSION` (`1`) do not change. Decision records use the same storage idea in a `## Decisions` section, but they belong to a slot: a revision records why its design looks the way it does on its own file, and the record ships or is discarded with it. A record's status is never stored: it is computed from whether another active decision supersedes it, so abandoning the revision that superseded a decision makes it active again instead of leaving a stale mark on another node's file. One shared predicate says which nodes no longer carry live work, so the store and the rules queries cannot disagree about it. A sixth edge, `mounts` (Foundation → Interface), names a composition root: the one module that has to import several Interface entry points (a template registry, a route dispatcher) and has no legal home on `depends_on` alone. A change id belongs to an open revision only: a shipped node with no open next carries none, so editing its files in place (no contract change) needs no change id and leaves no state to clear. A shipped node that claims a new file in place keeps that entry in `added_claims` until its body names it, so an addition made without a revision stays visible in review.
+Every part of the server talks about the same things: node types, states, edges, roles, revisions, decisions, and change-log entries. This Foundation is that one vocabulary, so the store, the rules, the check, and the tools cannot disagree about what a node is or which move is legal.
 
-## Shared Substrate Spec
+## Contract
 
-Intended files: `src/foundations/f-domain-model/`
+What it provides to every other node of the server:
 
-- `types.ts` — `NODE_TYPES` (`Capability`, `Interaction`, `Interface`, `Foundation`, `Bug`), edges, state machines, `MindPlanNode` / `NextSlot`
-- **Capability.** The top-level type, a permanent group of Interactions, is `Capability`; its computed states are `CAPABILITY_STATES` / `CapabilityState` (`draft | incubation | stable | evolving`). No type is named `Journey`: graphs from before migration level 3 are moved by `f-graph-migrations`, and nothing here keeps the old name
-- `EDGE_TYPES` — `depends_on | belongs_to | exposes | leads_to | affects | mounts`
-- `MindPlanNode.mounts?: string[]` and `NextSlot.mounts?: string[]` — Foundation → Interface ids; on the next slot they are proposed edges applied on ship, like `exposes`
-- `MIRROR_STATE` (`mirror`) and `isMirrorState` — next-file twin state, not a pipeline state
-- `NextSlot` remains draft|ready|in-progress|in-review only
-- `MindPlanNode.rules?: string` — the node's own rules text, trimmed; omitted when empty. Loaded from the live `<id>.mdx` only (rules are slot-independent; `next` carries no separate rules)
-- `RULE_VIAS` / `RuleVia` — `self | belongs_to | depends_on | affects`: how a rule entry reached the node it is resolved for
-- `RuleEntry` — `{ node_id, node_type, via: RuleVia, distance: number, rules: string }`: one node's rules, labeled with the node it came from
-- `RulesImpactEntry` — `{ id, type, state, via: RuleVia, distance }`: a node that inherits some other node's rules
-- `isInactiveNode(node)` — true for `cancelled`, `deprecated`, and closed Bugs (`resolved`, `wontfix`): such nodes neither take nor give rules
-- **Change groups.** `MindPlanNode.change?` / `change_ref?` and `NextSlot.change?` / `change_ref?`: a change id (`CHANGE_ID_PATTERN`, a slug) that ties revisions into one change, and an optional branch or PR reference. `activeChange(node)` is the open revision's change: `next.change` while a shipped node evolves, the live `change` before first ship, and nothing for a shipped node with no open next
-- **No change id on a shipped node with no open next.** Such a node's live file carries no `change` / `change_ref`; editing its files in place needs none. `isShippedWithoutNext(node)` (a shipped, non-retired Foundation, Interaction, or Interface with no open next) is the one test for such a node, shared by the writers that Block `change` on it and by migration level 2, which strips a leftover scalar. `activeChange` ignores a leftover live `change` on such a node
-- **In-place claims.** `MindPlanNode.added_claims?: string[]` — MCP-only, live slot only: claim entries a shipped node added in place without a revision, kept as a review marker until the live body names each one verbatim or the entry is no longer claimed. A promotion rebuilds the live frontmatter and drops it. `GRAPH_VERSION` stays `1`: a graph without it loads exactly as before
-- **Decision records.** `DecisionRecord` — `{ id, decision, alternatives: string[], why, consequences?, supersedes?, change?, date? }`: what was chosen (one sentence), what else was considered (one line each), the constraint or trade-off that decided it, what it makes harder or forbids, the id of the decision it replaces, and the change id and date (`YYYY-MM-DD`) it was recorded under. `DECISION_ID_PATTERN` is `d-` followed by a slug
-  - `MindPlanNode.decisions?` (from the live `<id>.mdx`) and `NextSlot.decisions?` (from an open `<id>.next.mdx`), in recorded order; omitted when empty
-  - `activeDecisions(node)` — a node's decisions: the open next slot's while a shipped node evolves (that file starts as a copy of live), else the live ones
-  - `DECISION_STATUSES` / `DecisionStatus` — `active | superseded`, computed and never stored
-  - `DecisionEntry` — a record plus `node_id`, `node_type`, `status`, `superseded_by?`, and, when it reached a node through inheritance, `via` / `distance` (the `RuleVia` labels)
-- `NextSlot.opened_at?` — when open_next opened the revision; promotion and discard drop it. The decision gate dates a revision's start from it
-- **Linked tests.** `MindPlanNode.tests?: string[]` — MCP-only: repo-relative test files, directories ending in `/`, or globs that verify a Foundation, Interaction, or Interface. It is not ownership: a test file is still claimed through some node's `implements`, and several nodes may list the same file. Slot-independent like rules: one list, read from the live `<id>.mdx`; an open next carries the same list, so `NextSlot` has no field of its own. `GRAPH_VERSION` stays `1`: a graph without it loads exactly as before
+- **Node types.** Exactly Capability, Interaction, Interface, Foundation, and Bug. Foundations, Interactions, and Interfaces use the build pipeline and may hold revisions; Capabilities and Bugs do not.
+- **Build states and moves.** `draft`, `ready`, `in-progress`, `cancelled`, `deprecated`, plus the `ship` move from `in-progress`. Legal moves: `draft` → `ready` or `cancelled`; `ready` → `in-progress`, `draft`, or `cancelled`; `in-progress` → `ship`, `ready`, or `cancelled`; a shipped node → `deprecated`. `cancelled` and `deprecated` are terminal. `discard` names the removal of an open revision or a whole change.
+- **Computed states.** A shipped node is `stable` or `unstable`; a Capability is `draft`, `incubation`, `stable`, or `evolving`. Neither is ever set by hand.
+- **Bug states and moves.** `open` → `triaged` or `wontfix`; `triaged` → `fixing` or `open`; `fixing` → `resolved`, `triaged`, or `open`; `resolved` and `wontfix` are terminal. An open Bug is one in `open`, `triaged`, or `fixing`. Severity is `low`, `medium`, `high`, or `critical`.
+- **Edge types.** `depends_on`, `belongs_to`, `exposes`, `leads_to`, `affects`, `mounts`. A revision may change every outgoing edge type except `affects`.
+- **Foundation roles.** `assembler`, `infra`, `design-system`, `adapter`.
+- **The node record.** Identity, title, description, state, timestamps (`shipped_at` once shipped), outgoing edges, claims, linked tests, search aliases, attributed files, role, the node's own rules, decisions, a change id and reference while it has not shipped, and its open revisions while it has.
+- **Open revisions.** One per change id on a shipped node: pipeline state (`draft`, `ready`, or `in-progress` only), when it opened and was last written, the `why` given with `force` (absent when linking opened it), its own title, description, and role (or that it removes the role), edge, claim, and test deltas against live, attributed files, its decisions, the base it started from (hashes of title, description, role, each section, the edge lists, and the claims), and `live_changed`: the parts of live that moved under it.
+- **Decisions.** A record with an id (`d-` followed by a slug), what was decided, at least one alternative, why, and optionally consequences, the decision it supersedes, its change id, date, and the nodes it shapes. Status, `active` or `superseded`, is computed and never stored.
+- **Change-log entries.** One per change: its kind (`revised`, `linked`, or `touched`), the reason, and the date. At most 10 are kept per node.
+- **Identifiers.** Node and change ids are slugs: lowercase letters and digits, then also `-` and `_`.
+- **Shared predicates.** Which nodes are retired or closed (`cancelled`, `deprecated`, and Bugs `resolved` or `wontfix`); which slot states are plans (`draft`, `ready`); which shipped node has no open revision; the change an open slot belongs to (its revision's change while a shipped node is revised, its own change id before first ship, none otherwise); the starting state of a new node (`open` for a Bug, `draft` otherwise).
+- **Graph version.** The graph format version reported by the server is `1`.
 
-Depends on: none.
+What it guarantees:
 
-- **Aliases.** `MindPlanNode.aliases?: string[]` — other words for the node (synonyms, user wording, other languages) that search indexes with its text. Any node type; slot-independent like `tests` (`NextSlot` has none)
-
-- **Planned edges.** `PlannedEdge = { change, type, target }`, and `MindPlanNode.planned?: PlannedEdge[]`, read from the live file only: wiring a shipped Foundation, Interaction, or Interface will gain when the named change opens it (`belongs_to`, `depends_on`, `exposes`, `leads_to`, or `mounts`). Planned edges are not graph edges: `graph.edges` never contains them, so no rule, search, or projection treats them as real until the change opens the node
-- **Attributed files.** `MindPlanNode.attributed?: string[]` and `NextSlot.attributed?: string[]`: exact files in another node's claimed folder that this slot's revision adds (a migration in a composition root's single migrations folder). Ownership stays with the folder's claimant; attribution only says which revision a file belongs to
-
-- **Revision count and split record.** `MindPlanNode.revisions?: number` — how many times the node shipped (first ship and each promotion), on the live file of a shipped Foundation, Interaction, or Interface; absent on a node that never shipped or predates the field until init backfills it. `split_at?: number` — the revision at which the node last split parts out of itself; `split_into?: string[]` — the ids of the parts it split into, across every split. `churn?: number` — a decayed ship count as of `shipped_at`: each ship sets it to `previous × ½^(days since the previous ship / half-life) + 1`, and a split sets it to 0. Ships record why: `Revision.reason` is one of `REVISION_REASONS` (`behavior`, `wiring`, `fix`, `platform`, `text`, `refactor`; `isRevisionReason`), and only `RATE_REASONS` (`behavior`, `wiring`) or no reason (`countsTowardRate`) add 1 to `churn`; `churn_behavior?` / `churn_wiring?` are the parts of `churn` from those reasons, decayed on the same clock; `churnFieldsAfterShip(previous, previousAt, shippedAt, halfLife, reason)` computes all three for a ship. All are server-owned frontmatter, written only by ship, force_unship, and init; current state, not a log (git keeps the history). Not edges: `split_into` changes no import rule and no blast radius.
-- **`keep_whole` decisions.** `DecisionRecord.keep_whole?: boolean` — the owner decided the node stays one node (for example auth, where every change is a security change). While such a decision is active, hotspot detection skips the node; superseding it turns detection back on.
-
-- **Cleanup (0.18).** `node.next` is only the loader's view of a node's single open revision (no next file is read); unused helpers such as `activeDecisions` are gone.
-- **Open revisions (0.18.0).** `types.ts` defines `EdgeDelta`, `RevisionConflict`, `Revision`, and `MindPlanNode.open_revisions?: Revision[]` (one per change id, shipped nodes only). `next?: NextSlot` stays as a view field that the store never fills: `withRevision` (`f-revision-model`) fills it so gate code keeps reading one slot. `activeChange`, `activeDecisions`, and `isShippedWithoutNext` take an optional change; a decision record gains optional `nodes`
+- It holds definitions and pure predicates only: no state, no file access, no dependencies.
 
 ## Acceptance Criteria
 
-- `mirror` is a typed next-file state distinct from pipeline states
-- Open-evolution types unchanged apart from the proposed `mounts` array and the next slot's `decisions`
-- `mounts` is an `EdgeType`; a graph with no `mounts` edges loads exactly as before
-- `MindPlanNode.rules` is optional; a graph with no rules sections loads exactly as before
-- `RuleEntry` always names its source node and `via`
-- `isInactiveNode` is true for exactly the four inactive states
-- `GRAPH_VERSION` remains `1`
-- Verified via `npm test`
-- `activeChange` returns the next slot's change while evolving, the live change before first ship, and nothing for a shipped node with no open next
-- `MindPlanNode.decisions` is optional; a graph with no `## Decisions` sections loads exactly as before
-- `activeDecisions` returns the next slot's decisions while a node evolves and the live ones otherwise
-- No stored decision field carries a status
-- `activeChange` of a shipped node with no open next is nothing even when its live file still holds a leftover `change`
-- `MindPlanNode.added_claims` is optional; a graph without it loads exactly as before
-- `isShippedWithoutNext` is false for a retired node, a node with an open next, a pre-ship node, and a Capability or Bug
-- `NODE_TYPES` is exactly `Capability`, `Interaction`, `Interface`, `Foundation`, `Bug`; `Journey` is not a node type
-- `MindPlanNode.tests` is optional; a graph without it loads exactly as before, and `NextSlot` has no `tests`
-
-- A node record carries `aliases` when its frontmatter has them
-
-- `planned` and `attributed` round-trip through the graph load and the graph cache; no planned edge appears in `graph.edges`
-
-- A node with `revisions: 4`, `split_at: 3`, and `split_into: [f-a, f-b]` loads them as a number, a number, and a list, and its record returns them
-
-- A `Revision`'s `split_into` holds only the parts that revision splits out (live's record is not copied in); `withRevision` (`f-revision-model`) adds them to live's list
-
-## Attachments
-
-_None._
+- The node types are exactly the five above, and only Foundations, Interactions, and Interfaces count as pipeline types.
+- `in-progress` → `ship` is legal; `draft` → `in-progress` and `draft` → `ship` are not; a shipped node can only move to `deprecated`.
+- A revision state is one of `draft`, `ready`, `in-progress`; there is no review state.
+- Exactly `cancelled`, `deprecated`, `resolved`, and `wontfix` count as retired or closed.
+- A shipped node with no open revision has no active change, even when its file still holds a leftover change id.
+- No stored decision field carries a status.
+- The graph version reported is `1`.

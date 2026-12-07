@@ -318,3 +318,62 @@ export function collectDirtySrcPaths(cwd: string, base?: string): DirtySrcPaths 
     commits: [...commits].sort((a, b) => a.localeCompare(b)),
   };
 }
+
+/** The base the check compares with (SPEC §8.3). */
+export type CheckBase = {
+  /** The branch compared with, as named (`dev`, `main`), or the current branch when on a base. */
+  label: string;
+  /** The merge-base commit to diff from; null when only the working tree counts. */
+  mergeBase: string | null;
+};
+
+/** The newer of a branch's local and `origin/` copies that has a merge base with HEAD, as that merge base. */
+function mergeBaseWith(cwd: string, branch: string): string | null {
+  const refs = branch.startsWith("origin/") ? [branch] : [`origin/${branch}`, branch];
+  const bases = refs.map((ref) => git(["merge-base", "HEAD", ref], cwd)?.trim()).filter((b): b is string => !!b);
+  if (bases.length === 0) return null;
+  const [first, second] = bases;
+  if (!second || first === second) return first;
+  return git(["merge-base", "--is-ancestor", first, second], cwd) !== null ? second : first;
+}
+
+/**
+ * The branch the check compares with: `explicit` when given; else, of `configured` (the config's
+ * `base` list), the branch whose merge base with HEAD is the most recent, a tie going to the first
+ * listed, the current branch skipped; else the repository's default branch. On a base branch itself
+ * with nothing else to compare with, only the working tree counts. Null outside git.
+ */
+export function resolveCheckBase(cwd: string, explicit?: string, configured?: string[]): CheckBase | null {
+  if (git(["rev-parse", "--is-inside-work-tree"], cwd)?.trim() !== "true") return null;
+  const current = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)?.trim() ?? "";
+  if (explicit) {
+    const mb = mergeBaseWith(cwd, explicit) ?? git(["rev-parse", "--verify", explicit], cwd)?.trim() ?? null;
+    if (!mb) throw new Error(`Blocked: could not resolve git base "${explicit}".`);
+    return { label: explicit, mergeBase: mb };
+  }
+  const candidates = configured?.length ? configured : ["main", "master"];
+  let best: { label: string; mergeBase: string; time: number } | null = null;
+  for (const branch of candidates) {
+    if (branch === current || branch === `origin/${current}`) continue;
+    const mb = mergeBaseWith(cwd, branch);
+    if (!mb) continue;
+    const time = Number(git(["log", "-1", "--format=%ct", mb], cwd)?.trim() ?? "0");
+    if (!best || time > best.time) best = { label: branch, mergeBase: mb, time };
+    if (!configured?.length) break;
+  }
+  // A base branch with another base to compare with is checked against it; with none, the working tree.
+  if (best) return { label: best.label, mergeBase: best.mergeBase };
+  return { label: current || "HEAD", mergeBase: null };
+}
+
+/** Paths changed against `base` (commits since the merge base plus the working tree), project-relative. */
+export function changedAgainstBase(cwd: string, base: CheckBase): string[] {
+  const dirty = collectDirtySrcPaths(cwd, base.mergeBase ?? "HEAD");
+  return [...new Set([...dirty.commits, ...dirty.workingTree])].sort((a, b) => a.localeCompare(b));
+}
+
+/** A file's text at `ref`, or null when it did not exist there. */
+export function fileAt(cwd: string, ref: string, rel: string): string | null {
+  const prefix = repoPrefix(cwd) ?? "";
+  return git(["show", `${ref}:${prefix}${rel}`], cwd);
+}

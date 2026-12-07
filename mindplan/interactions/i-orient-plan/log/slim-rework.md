@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Node replies hold only that node (no inherited rules or decisions, one-line links); fan-in/out, blast summary, related nodes, node context, and implementation reads are gone.
+- Date: 2026-12-07

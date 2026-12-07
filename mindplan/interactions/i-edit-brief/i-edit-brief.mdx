@@ -2,14 +2,11 @@
 id: i-edit-brief
 type: Interaction
 title: "Edit the brief and config"
-description: "Agent edits the project brief (description and rules, with rule checks validated) and mindplan/config.json (sources, exclude, decision gate, hotspots, fan-out, fan-in, search, reply budget, test command, rule-check commands)."
+description: "Agent changes the product description, the project rules (add, remove, or replace, with command checks validated), and the project settings in one patch_project call."
 state: stable
-shipped_at: 2026-11-09T19:38:24.814Z
-revisions: 7
-churn: 6.461
-churn_behavior: 1.975
+shipped_at: 2026-12-07T15:43:56.634Z
 created_at: 2026-10-31T11:58:04.467Z
-updated_at: 2026-11-09T19:38:24.814Z
+updated_at: 2026-12-07T15:43:56.634Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -18,52 +15,41 @@ depends_on:
   - f-tool-kit
 implements:
   - src/interactions/i-edit-brief/
-tests:
-  - src/foundations/f-test-harness/decisions.test.mjs
-  - src/foundations/f-test-harness/fan-in.test.mjs
-  - src/foundations/f-test-harness/fan-out.test.mjs
-  - src/foundations/f-test-harness/open-closed.test.mjs
-  - src/foundations/f-test-harness/rules-version.test.mjs
-  - src/foundations/f-test-harness/search-index.test.mjs
 ---
 
 # Edit the brief and config
 
 ## Purpose
 
-Writes the project brief's description and rules and `mindplan/config.json` through MCP, each piece separately, so a rules edit never rewrites the description and a config edit keeps every setting it does not pass.
+Let an agent change what applies to all work: the product description, the project rules, and the project's settings, through one tool, so the brief and the config are never hand-edited and an invalid setting or rule check never reaches disk.
 
 ## Actor & Trigger
 
-Agent calls `patch_project_description` when the product summary changes, `patch_project_rules` when a rule that applies everywhere changes, and `patch_config` when source roots, exclusions, decision-gate, hotspot, fan-out, or search settings change.
+- **Actor:** a coding agent over MCP, usually on the user's request.
+- **Trigger:** `patch_project`, when the product summary, a standing rule for all work, or a setting changes.
 
-## PRD / Execution Logic
+## Behavior
 
-Intended files: `src/interactions/i-edit-brief/` (`handlers.ts`, `tools.ts`).
-
-- `patch_project_description` replaces only the brief description; `patch_project_rules` changes only the brief rules (global); each leaves the other section unchanged and lists `mindplan/project.md` in `changed_files`. Neither echoes the brief: `patch_project_description` returns `{ path, changed_files }`, `patch_project_rules` a confirmation `{ path, rules_version, count, added?, removed?, skipped?, changed_files }` (`added` / `removed` / `skipped` with `add` / `remove`); `get_project` and `get_rules` return the text
-- `patch_project_rules` takes `rules` (replaces the whole section; an empty string clears it), or `add` (rules to append, one bullet each; one already present is skipped) and/or `remove` (rules to drop, by full text or a fragment matching exactly one rule; applied before `add`); at least one is required, and `rules` is not combined with `add` / `remove`; an empty entry, or a `remove` entry matching no rule or several, is Blocked
-- `patch_config` takes `sources`, `exclude`, `decisions: { blast_radius?, schema_files? }`, `hotspots: { half_life_days?, outlier_ratio?, min_rate? }`, `fan_out: { warn_at? }`, `fan_in: { exempt_roles? }` (Foundation roles), and `search: { enabled?, model? }`; a field it does not pass keeps its stored value; at least one is required; unknown keys inside an object are rejected
-- No orientation gate: the brief and config belong to no node. Like every write, each is `Blocked: Rules` until the project rules reached the session (`f-plan-writes`); `patch_project_rules` then records the rules it wrote as served (`projectRulesPush`), so its author is not blocked by its own change while every other session is until it re-reads them
-- Each tool's description says when to call it, what it does, and its key parameters, and ends with `Details: get_spec({ topic: "<tool>" })`
-
-Depends on: `f-plan-writes`, `f-territory-store`, `f-compiler-rules`, `f-tool-kit`.
-
-- **Config keys (0.23.0).** `patch_config` also takes `replies` (`budget_bytes`, `legacy`), `tests` (`command`), and `rule_checks` (`commands`); a key not passed keeps its stored value, and keys the tool does not take are written back unchanged
-- **Rule checks on write.** `patch_project_rules` Blocks, writing nothing, when a `check:` line of the resulting rules is invalid (`f-graph-search` rule checks), naming the rule and the problem
+- One call takes any of `description`, `rules`, and `config`; it needs at least one, else it is `Blocked:`.
+- **Description.** Replaces the product description of the project brief; the rules are kept.
+- **Rules.** `rules.replace` replaces the whole rules text and cannot be combined with `add` or `remove`. Otherwise:
+  - `remove` deletes rules by their text, or by a fragment that matches exactly one rule. No match, or a fragment matching several, is `Blocked:` and writes nothing.
+  - `add` appends each new rule as a bullet. A rule already present is not added twice and comes back in `skipped`.
+  - A rule may carry command checks on its continuation lines. A check line that is not valid JSON or names anything but `command` and `expect_exit` is `Blocked:` and the rules are not written.
+  - Writing the rules records them as delivered to the author's session, so its next write is not `Blocked: Rules`. Every other session must read them again with `get_project`.
+  - The reply carries the new `rules_version` and the rule `count`; for `add` / `remove`, the `added` and `removed` rules.
+- **Config.** Sets `sources`, `exclude`, `base`, `decisions` (`blast_radius`, `schema_files`), `shape` (`body_budget`), and `rule_checks` (`commands`: `off`, `local`, `always`). Fields not passed keep their stored values; inside a settings block, only the keys passed change. The merged config is validated before it is written, and the reply carries it as `config`. An invalid value is refused and nothing is written.
+- **Result.** `{ path?, rules_version?, count?, added?, removed?, skipped?, config?, changed_files }`. `changed_files` names the brief and the config when written.
+- It is a write tool: it needs the project rules delivered first (`Blocked: Rules`) and a current graph (`Blocked: Version`).
 
 ## Acceptance Criteria
 
-- Description and rules are separate project-brief writes
-- `patch_project_rules({ add })` appends a rule and skips one already present; `remove` drops a rule by text before `add` applies, and Blocks on no match or several; `rules` with `add` or `remove`, or none of the three, is rejected
-- `patch_config` with `decisions` writes them and leaves `sources` and `exclude` unchanged; with `search` or `hotspots` it writes them and a later `sources` write keeps them
-- `patch_config({ fan_out: { warn_at } })` writes it and keeps every other setting; a later `sources` write keeps it
-- `patch_config({ fan_in: { exempt_roles } })` writes it and keeps every other setting; a later `sources` write keeps it (`fan-in.test.mjs`)
-- An unknown key inside `decisions`, `hotspots`, `fan_out`, or `search` is rejected
-- A `patch_project_rules` result carries neither the description nor the rules text, only the version, the count, and the rules added, removed, and skipped; a `patch_project_description` result carries neither section
-- After `patch_project_rules`, the same session's next write passes the rules gate and another session's is `Blocked: Rules`
-- Verified via `npm test`
-
-## Attachments
-
-_None._
+- `patch_project({ description })` changes the description and leaves the rules as they were.
+- `patch_project({ rules: { add: ["X"] } })` appends X once; a second identical call reports it in `skipped` and changes nothing else.
+- `patch_project({ rules: { remove: ["frag"] } })` removes the one rule containing "frag"; a fragment matching two rules is `Blocked:` and writes nothing.
+- `rules.replace` together with `add` or `remove` is `Blocked:`.
+- A rule with an invalid check line is `Blocked:` and the brief is unchanged.
+- After a rules write, the same session's next write passes the rules gate, and `rules_version` in the reply equals the one `get_project` reports.
+- `patch_project({ config: { shape: { body_budget: 8000 } } })` keeps `sources`, `exclude`, and other settings as they were.
+- An invalid config value (for example `rule_checks.commands: "sometimes"`) is refused and the config file is unchanged.
+- `changed_files` lists the files written.

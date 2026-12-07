@@ -5,7 +5,7 @@ title: "Plan software"
 description: "Plan and execute software work through MindPlan territory, compiler gates, and MCP graph tools."
 state: stable
 created_at: 2026-07-15T18:51:13.777Z
-updated_at: 2026-11-24T18:55:36.289Z
+updated_at: 2026-12-07T15:43:57.380Z
 ---
 
 # Plan software
@@ -16,27 +16,21 @@ Domain capability: plan and execute software work through a GitOps MindPlan terr
 
 ## Overview
 
-Humans and coding agents share one living plan under `mindplan/`. Work starts with `orient_for_work` / `find_related_nodes`, reads territory via `get_node_context`, checks blast radius before substantial Foundation/Interaction implementation, and mutates only through MCP tools. Mermaid/DOT views keep the architecture visible; `ship` and Bug resolution are gated by compiler rules and external review.
+Humans and coding agents share one living plan under `mindplan/`. Work starts with `orient_for_work` (a keyword query, then a node reply for one node), checks `get_blast_radius` before changing a shipped node, and writes the graph only through the MCP tools. A shipped node is closed: new behavior is a new node, and reopening one is refused first with its change log. One check (`run_check`, `mindplan-mcp check`, the stop hook, the push guard) holds the graph and the code together; a Mermaid map keeps the architecture visible.
 
-Capability state is **computed** from member Interactions (never set manually). Assembler(s) are derived from member Interactions’ `depends_on` (today: `f-mcp-runtime` via the SDLC Interactions).
+Capability state is **computed** from member Interactions (never set manually). The assembler is `f-mcp-runtime`, reached through the member Interactions' `depends_on`.
 
 ## Linked Interactions
 
-- `i-orient-plan` — orient on the plan (read tools)
-- `i-steer-plan` — change the plan (write tools)
-- `i-export-map` — see the map (Mermaid/DOT + map.md)
-- `f-test-harness` — smoke / view / search regression
-- `f-territory-store` — prescribe `src/foundations` and `src/interactions` packages
-- `f-framework-docs` — SPEC, playbooks, skills, README (shared with Adopt MindPlan)
+- `i-orient-plan`, `i-browse-graph`, `i-find-text`, `i-assess-impact` — read the plan
+- `i-shape-graph`, `i-edit-territory`, `i-claim-files`, `i-revise-node`, `i-change-status`, `i-record-decision`, `i-edit-brief` — change the plan
+- `i-check-integrity` — the one check
+- `i-export-map` — see the map
 
-Deprecated historical suffixes (`i-orient-plan-v2`, `i-export-map-v2`, `f-framework-docs-v3`, …) are not active members of the living capability.
+Retired members are not part of the living capability.
 
 ## What “healthy” means
 
-- Agents can orient, mutate, and export without bypassing MCP or `.cursorignore`
-- Active Interaction territories describe full repo contracts (Territory Completeness)
-- Foundations that SDLC Interactions depend on are shipped and stable unless intentionally evolving
-
-## Attachments
-
-_Place supporting files in `attachments/` alongside this file._
+- Agents can orient, change, and check the plan without bypassing the MCP tools
+- Shipped nodes describe behavior only, and the check passes on every branch
+- Foundations that the SDLC Interactions depend on are shipped and stable unless intentionally evolving

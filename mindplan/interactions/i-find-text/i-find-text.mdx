@@ -2,13 +2,11 @@
 id: i-find-text
 type: Interaction
 title: "Find text in nodes"
-description: "Agent finds a line in one node (find_in_node, with a snippet that occurs exactly once, ready for a replace edit) or across the graph (search_graph, live and open revisions)."
+description: "Agent searches node text across the graph or in one node (each match with a unique snippet for replace), or asks which node claims a file, with search_graph."
 state: stable
-shipped_at: 2026-11-08T17:42:37.277Z
-revisions: 2
-churn: 0.999
+shipped_at: 2026-12-07T15:43:56.861Z
 created_at: 2026-11-08T15:45:10.341Z
-updated_at: 2026-11-08T17:42:37.277Z
+updated_at: 2026-12-07T15:43:56.861Z
 belongs_to:
   - j-territory-sdlc
 depends_on:
@@ -20,8 +18,6 @@ depends_on:
   - f-tool-kit
 implements:
   - src/interactions/i-find-text/
-tests:
-  - src/foundations/f-test-harness/find-text.test.mjs
 aliases:
   - "grep node"
   - "search node text"
@@ -33,25 +29,37 @@ aliases:
 
 ## Purpose
 
-Lets an agent find the exact text of a node for an edit. Agents may also read the node files directly, but a plain grep does not say whether a line is unique in its slot. `patch_node_territory`'s `replace` edit needs a `find` string that occurs exactly once; `find_in_node` returns each match with a snippet that does, ready to paste. `search_graph` answers which nodes mention something.
+Let an agent find which nodes mention something, get text it can paste as a `replace` find without guessing, or learn which node claims a file. It searches exactly the text a `replace` edit is matched against.
 
 ## Actor & Trigger
 
-- **Actor:** agent
-- **Trigger:** the `find_in_node` and `search_graph` MCP tools (read; no orientation gate, no record or rules in the reply)
+- **Actor:** a coding agent over MCP.
+- **Trigger:** `search_graph` with `text`, or with `path`.
 
-## PRD / Execution Logic
+## Behavior
 
-Intended files: `src/interactions/i-find-text/` (`handlers.ts`, `tools.ts`).
+**Text form**
 
-- **Searched text.** The text a `replace.find` is matched against: live is the body below the frontmatter without `## Rules` and `## Decisions` (the `body` `get_node_context` returns); an open revision is its revision file's body. Lines are read with `\n` endings; `replace` turns `\n` into the file's own line ending, so snippets work on CRLF files.
-- `find_in_node({ node_id, text, slot?, change?, regex?, case_sensitive?, limit? })` → `{ node_id, text, matches: [{ slot, change?, line, section, match, snippet, occurrences, note? }], total, more?, hint? }`. Default: case-insensitive substring on one line; `regex` treats `text` as a JavaScript regular expression. Without `slot`, live plus the open revision `change` names or the only open one; with several and no `change`, live only with `hint`. `line` is 1-based, `section` the `## ` heading above it (or `null`), `match` the whole line, `snippet` the shortest run of whole lines around it (grown after, then before) that occurs exactly once in that slot. `limit` 1..100, default 20.
-- `search_graph({ text, regex?, case_sensitive?, type?, limit? })` → `{ text, matches: [{ node_id, type, slot, change?, line, section, match }], total, more? }` over every node that is not cancelled or deprecated, live and each open revision, in id order; a `match` over 200 characters is cut around the match. `limit` 1..200, default 30.
-- Blocked: unknown node, empty `text`, a multi-line `text` without `regex`, an invalid regex, `slot: "next"` with no open revision, the `change` errors of a node read.
+- Matches `text` line by line: a case-insensitive substring by default; `case_sensitive` matches case exactly; `regex` treats it as a regular expression. A multi-line text (without `regex`) or an invalid expression is `Blocked:`.
+- Searches each node's body without its rules and decisions sections, and each open revision's body. Line endings do not matter.
+- Without `node_id`: every active node (retired nodes and closed Bugs left out), in id order, optionally only one `type`. Each node's live text and every open revision are searched; `change` limits the revisions to that change.
+- With `node_id`: only that node, its live text plus the revision `change` names, or its only open revision. With several open and no `change`, only live is searched and a `hint` lists them.
+- Each match is `{ node_id, type, change?, section, line, match }`: `change` marks a revision, `section` is the `##` heading the line sits under (headings inside code fences do not count), `line` is 1-based, and a long line is cut around the match.
+- With `node_id`, each match also carries `snippet`: the shortest run of whole lines around the match that occurs exactly once in that text, ready for `replace.find`. When no run is unique, the match carries a note pointing to `replace` with `all: true` or a section edit.
+- `limit` caps the matches (default 30, at most 200). The reply carries `total`, and `more` when matches were left out.
+
+**Path form**
+
+- `path` (repo-relative; backslashes and a leading `./` are accepted) returns `{ path, owner_id, owner_state, claim }` for the active Foundation, Interaction, or Interface whose claim covers the file, with the claim entry that covers it. A live claim wins over one an open revision adds. No such node: `owner_id: null`.
+- The owner is reported whatever its state, so a plan's claim shows with `owner_state` `draft` or `ready`.
+
+It reads only and passes no write gate.
 
 ## Acceptance Criteria
 
-- A snippet passed as `replace.find` to `patch_node_territory` replaces exactly that occurrence, on LF and CRLF files and on an open revision
-- A repeated line grows its snippet until it is unique
-- `search_graph` lists matches across nodes and slots with `more` past `limit`
-- Verified by `find-text.test.mjs`
+- `search_graph({ text: "split the check" })` returns matching lines from every active node and open revision, each with node id, section, and line number; a retired node's text is not returned.
+- `case_sensitive: true` and `regex: true` change matching as described; an invalid regex is `Blocked:`.
+- With `node_id`, every match has a `snippet` that occurs exactly once in that slot, and using it as `replace.find` on the same slot succeeds.
+- A node with two open revisions and no `change` is searched live only and the reply has a `hint` naming both.
+- With more matches than `limit`, `matches` holds `limit` rows and `more` gives the rest.
+- `search_graph({ path })` for a claimed file returns its owner, state, and the covering claim; for an unclaimed file, `owner_id: null`.

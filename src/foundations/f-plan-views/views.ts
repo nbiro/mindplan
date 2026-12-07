@@ -1,7 +1,6 @@
 /**
  * Plan views — the read payloads several read actions share: a node's blast radius (dependents,
- * affected files by owner, tests, rules impact, decisions) and the rules version tag. Owned by
- * f-plan-views.
+ * affected files by owner, tests, decisions) and the rules version tag. Owned by f-plan-views.
  */
 
 import { createHash } from "crypto";
@@ -10,15 +9,12 @@ import {
   isPipelineNodeType,
   type MindPlanGraph,
   type MindPlanNode,
-  type RuleEntry,
 } from "../../foundations/f-domain-model/types.js";
 import { projectRoot, summarizeGraphNode } from "../../foundations/f-territory-store/store.js";
 import { expandClaims } from "../../foundations/f-source-index/claims.js";
 import { listResolvedImports } from "../../foundations/f-source-index/imports.js";
 import { RETIRED_STATES } from "../../foundations/f-source-index/ownership.js";
 import { blastRadiusDependents, interactionReachability, interfacesExposing } from "../../foundations/f-compiler-rules/rules.js";
-import { rulesImpact } from "../../foundations/f-graph-search/rules.js";
-import { fanInIndex } from "../../foundations/f-compiler-rules/open-closed.js";
 import { nodeDecisions, supersessionIndex } from "../../foundations/f-graph-search/decisions.js";
 import { resolveRevisionChange } from "../../foundations/f-revision-model/index.js";
 
@@ -39,11 +35,11 @@ export function namedRevisionChange(node: MindPlanNode, change: string): string 
 }
 
 /** One open revision as a read reply lists it: no body, deltas, or base. */
-export type RevisionSummary = { change: string; state: string; title?: string; conflicts: number };
+export type RevisionSummary = { change: string; state: string; title?: string; live_changed?: string[] };
 
 /**
  * A node's open revisions, sorted by change id, lean: change, state, the title when it differs
- * from live, and how many rebase conflicts are unresolved. `[]` when none is open.
+ * from live, and the parts of live that changed under it. `[]` when none is open.
  */
 export function revisionSummaries(node: MindPlanNode): RevisionSummary[] {
   return [...(node.open_revisions ?? [])]
@@ -52,7 +48,7 @@ export function revisionSummaries(node: MindPlanNode): RevisionSummary[] {
       change: r.change,
       state: r.state,
       ...(r.title !== node.title ? { title: r.title } : {}),
-      conflicts: r.conflicts.length,
+      ...(r.live_changed.length ? { live_changed: [...r.live_changed] } : {}),
     }));
 }
 
@@ -191,7 +187,6 @@ export function buildBlastRadiusPayload(
     capabilities_at_risk: [...capabilitiesAtRisk].sort(),
     affected_files,
     tests: [...tests].sort((a, b) => a.localeCompare(b)),
-    rules_impact: rulesImpact(graph, node),
     ...(node.open_revisions?.length
       ? { open_revisions: revisionSummaries(node).map(({ change, state }) => ({ change, state })) }
       : {}),
@@ -218,7 +213,7 @@ export function buildBlastRadiusPayload(
   return payload;
 }
 
-/** How many dependents a blast-radius summary names (highest fan-in first). */
+/** How many dependents a blast-radius summary names (the ones the most nodes depend on first). */
 export const TOP_DEPENDENTS = 10;
 
 /** The blast radius levels get_blast_radius returns: the summary (default) or every row. */
@@ -228,22 +223,28 @@ export type BlastDetail = (typeof BLAST_DETAILS)[number];
 /**
  * A full blast-radius payload (one node's or a merged change's) as a summary: counts of the
  * dependents by type and of the affected files, the capabilities at risk, the `TOP_DEPENDENTS`
- * dependents with the highest fan-in, the tests to run, and the decision ids; identity fields
- * (node_id, change, members, additivity, open_revisions) stay. `detail: "full"` returns the rows.
+ * dependents the most nodes depend on, the tests to run, and the decision ids; identity fields
+ * (node_id, change, members, new_nodes, revised, open_revisions) stay. `detail: "full"` returns the rows.
  */
 export function summarizeBlastRadius(graph: MindPlanGraph, full: Record<string, unknown>): Record<string, unknown> {
   const affected = (full.affected as { id: string; type: string; state: string; distance: number }[]) ?? [];
   const groups = (full.affected_files as { owner_id: string; files: string[] }[]) ?? [];
   const byType: Record<string, number> = {};
   for (const row of affected) byType[row.type] = (byType[row.type] ?? 0) + 1;
-  const index = fanInIndex(graph);
+  const dependentCount = new Map<string, number>();
+  for (const e of graph.edges) {
+    if (e.type === "depends_on" || e.type === "exposes" || e.type === "mounts") {
+      dependentCount.set(e.target, (dependentCount.get(e.target) ?? 0) + 1);
+    }
+  }
   const top = affected
-    .map((row) => ({ ...row, fan_in: index.get(row.id)?.size ?? 0 }))
-    .sort((a, b) => b.fan_in - a.fan_in || a.distance - b.distance || a.id.localeCompare(b.id))
+    .map((row) => ({ ...row, dependents: dependentCount.get(row.id) ?? 0 }))
+    .sort((a, b) => b.dependents - a.dependents || a.distance - b.distance || a.id.localeCompare(b.id))
     .slice(0, TOP_DEPENDENTS);
   const decisions = (full.decisions as { id: string }[]) ?? [];
-  const keep = ["node_id", "change", "additivity", "members", "planned_edges", "open_revisions"];
-  const out: Record<string, unknown> = { detail: "summary" };
+  const keep = ["node_id", "change", "members", "new_nodes", "revised", "open_revisions"];
+  // SPEC §9.3: `focus` names what the reach is of (the node, or the change).
+  const out: Record<string, unknown> = { focus: full.node_id ?? full.change, detail: "summary" };
   for (const key of keep) if (full[key] !== undefined) out[key] = full[key];
   out.counts = {
     affected: affected.length,
@@ -254,7 +255,7 @@ export function summarizeBlastRadius(graph: MindPlanGraph, full: Record<string, 
   out.capabilities_at_risk = full.capabilities_at_risk;
   out.top_dependents = top;
   out.tests = full.tests;
-  out.decision_ids = decisions.map((d) => d.id);
+  out.decisions = decisions.map((d) => d.id);
   if (full.dependent_decisions !== undefined) out.dependent_decisions = full.dependent_decisions;
   // An Interaction's reachability, as ids (and distance downstream).
   const reach = full.reachability as Record<string, { id: string; distance?: number }[]> | undefined;
@@ -266,7 +267,7 @@ export function summarizeBlastRadius(graph: MindPlanGraph, full: Record<string, 
       ])
     );
   }
-  out.more = 'detail: "full" returns every dependent, affected_files by owner, rules_impact, and the decision rows (paged: next_page).';
+  out.more = 'detail: "full" returns every dependent with its distance and affected_files by owner.';
   return out;
 }
 
@@ -322,60 +323,7 @@ export function rulesVersion(text: string): string {
   return createHash("sha256").update(text, "utf-8").digest("hex").slice(0, 12);
 }
 
-/** A rule source at most this far from the focus comes back with its text by default. */
-export const FULL_RULES_DISTANCE = 1;
 
-/** A one-line entry's `first` rule is cut to this many characters. */
-const FIRST_RULE_CHARS = 100;
 
-/** The top-level rules of a rules text: each `- ` / `* ` bullet, or the whole text when it has none. */
-function ruleHeads(text: string): string[] {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const bullets = lines.filter((l) => /^[-*] /.test(l)).map((l) => l.slice(2).trim());
-  if (bullets.length > 0) return bullets;
-  const first = lines.find((l) => l.trim() !== "");
-  return first ? [first.trim()] : [];
-}
 
-/**
- * Rule entries as replies return them, each with its `version`. An entry whose version the caller
- * already holds (`known[node_id]`) leaves out its text and says `unchanged: true`. A source further
- * than `FULL_RULES_DISTANCE` from the focus is one line, `{ ..., version, first, count }` (its first
- * rule, cut, and how many it has), unless `all`. Depends only on the graph, never on what an earlier
- * reply carried.
- */
-export function ruleEntriesForReply(
-  entries: RuleEntry[],
-  opts: { all?: boolean; known?: Record<string, string> } = {}
-): Record<string, unknown>[] {
-  return entries.map((entry) => {
-    const version = rulesVersion(entry.rules);
-    const { rules: text, ...rest } = entry;
-    if (opts.known?.[entry.node_id] === version) return { ...rest, version, unchanged: true };
-    if (opts.all || entry.distance <= FULL_RULES_DISTANCE) return { ...entry, version };
-    const heads = ruleHeads(text);
-    const head = heads[0] ?? "";
-    const first = head.length > FIRST_RULE_CHARS ? `${head.slice(0, FIRST_RULE_CHARS - 1).trimEnd()}…` : head;
-    return { ...rest, version, first, count: heads.length };
-  });
-}
 
-/**
- * A rules block `{ node_id, entries, more? }`: `ruleEntriesForReply`, plus `more` naming the flag
- * that returns the text when any entry came back as one line.
- */
-export function rulesBlock(
-  nodeId: string,
-  entries: RuleEntry[],
-  opts: { all?: boolean; known?: Record<string, string> } = {}
-): Record<string, unknown> {
-  const out = ruleEntriesForReply(entries, opts);
-  const lines = out.filter((e) => "first" in e).length;
-  return {
-    node_id: nodeId,
-    entries: out,
-    ...(lines > 0
-      ? { more: `${lines} rule source(s) past distance ${FULL_RULES_DISTANCE} are one line each; include_inherited_rules: true returns their text.` }
-      : {}),
-  };
-}

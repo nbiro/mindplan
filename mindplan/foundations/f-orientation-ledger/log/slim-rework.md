@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The ledger keeps only what the gates need: project rules delivered, each node's own rules delivered (no inheritance), and Reopen refusals received.
+- Date: 2026-12-07

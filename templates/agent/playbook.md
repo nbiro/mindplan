@@ -1,47 +1,36 @@
-# MindPlan — think in systems
+# MindPlan playbook
 
-MindPlan exists so the product can grow by addition. A good graph lets the next feature be built by adding nodes and links, without reopening shipped ones. Judge every planning choice by that test, not by how complete the graph looks or how fast the first version ships.
-
-MindPlan draws the boundaries your agent won’t. The graph under `mindplan/` describes what the code does; you keep it true. You receive this as `get_project.playbook`. Rules are looked up, not guessed: `get_spec({ topic })` serves one section of SPEC or one tool's entry; `get_skill({ name })` serves `plan-project` (modeling and evolving a graph) and `define-entities` (creating and linking nodes).
+The graph under `mindplan/` says what the product does, node by node. It exists so the product grows by addition: the next feature is new nodes and links, not a reopened shipped node.
 
 ## Your duties
 
-1. **A new behavior is a new node.** Before you claim the files of a new feature, create its node (Interaction, Interface, or Foundation) and link it; when a change alters what existing nodes describe, update those nodes.
-2. **`mindplan/` is written through the tools only.** Never edit it with host file tools; reading its files is fine. A file alone lacks a node's inherited rules and decisions (orient for those), and a revision's frontmatter holds only its changes against live. For a `replace` edit, `find_in_node` returns a snippet that occurs exactly once.
-3. **Hand off on a green check.** Before `ready`, `in-review`, `ship` / Bug `resolved`, or saying the work is done, `run_check` (CLI `mindplan-mcp check`) must pass. When the implementation is done and a merge is requested, `ship` the node (Bug: `resolved`); `run_check({ merge: true })` (CLI `mindplan-mcp check --merge`) is the merge gate CI runs.
-
-How and when you plan is up to you: sketch nodes first, or code first and update the graph before handoff. The server's gates hold either way.
+1. **A new behavior is a new node.** Create it (Interaction, Interface, or Foundation) and link it before you claim its files.
+2. **A node says what it does, not how.** No file paths, functions, markup, styling, or exact copy in its text.
+3. **Write `mindplan/` only through the tools**; reading it is fine.
+4. **Record every change to shipped code.** Behavior changed: a revision (`open_next`). Behavior kept: `patch_node_territory({ node_id, confirm: { change, note } })`. Wording only: `reason: "text"`.
+5. **Hand off on a green check.** `run_check` passes before `ready`, before `ship`, and before you say the work is done. MindPlan runs no tests: run the ones it lists.
 
 ## When the server blocks you
 
-Every gate answers `Blocked: <kind>` with what tripped it and the call that clears it. A `Blocked:` is hard: fix the cause, never retry blindly, and tell the user in one plain sentence what blocked and the next step; `get_spec({ topic })` has the full rule. Project rules (`mindplan/project.md`) and node rules (in `orient_for_work`) are mandatory and never override a `Blocked:`. After a context summary, `get_rules` re-reads the project rules and `orient_for_work({ node_id, resend_rules: true })` the node rules.
-
-The default checklist items `spec` and `impl` close at ship; `verify` closes once `run_check({ run_tests: true, change })` (or `nodes`) passes the node's linked tests. Tick the rest yourself.
+`Blocked: <kind>` names what tripped it and the call that clears it. Fix the cause; never retry blindly. Only `Blocked: Reopen` invites a retry, after you weighed its advice. Tell the user in one sentence what blocked and the next step. Project and node rules are mandatory and never override a `Blocked:`. Detail: `get_spec({ topic })`.
 
 ## Taxonomy
 
-These type names are the only words for node types, in tool calls and with the user. The last column is the nearest established term, not a synonym:
+| Type | Question |
+|---|---|
+| **Capability** | What does the product do? Groups Interactions; no code. |
+| **Interaction** | What can someone do? One behavior with its logic and view or handler. |
+| **Interface** | Where do they do it? One per app or channel; mounts Interactions. |
+| **Foundation** | What does it run on? Shared substrate; role: assembler, infra, design-system, adapter. |
+| **Bug** | What's broken? |
 
-| Type | Question | Closest established term |
-|---|---|---|
-| **Capability** | What does the product do? | Business capability, bounded context |
-| **Interaction** | What can someone do? | Use case |
-| **Interface** | Where do they do it? (one per app or channel, not per page) | Driving adapter, C4 container |
-| **Foundation** | What does it all run on? (role: Assembler / Infra / Design system / Adapter) | Composition root / infrastructure / UI kit / driven adapter |
-| **Bug** | What's broken? | Defect |
-
-**Edges:** `belongs_to` (is part of), `depends_on` (needs — Foundations only), `exposes` (shows), `leads_to` (then goes to), `affects` (breaks), `mounts` (Foundation → Interface it may import). An Interaction owns its behavior and view; an Interface only mounts it. Never `depends_on` between Interactions.
+Edges: `belongs_to` (Interaction → Capability), `depends_on` (→ Foundation only), `exposes` (Interface → Interaction), `mounts` (Foundation → Interface), `leads_to` (navigation), `affects` (Bug → node). Interactions never depend on each other; what they share lives in a Foundation.
 
 ## Working on the graph
 
-- **Find before you create:** `orient_for_work({ query })` ranks nodes; `find_related_nodes` checks reuse. The same Interaction on a new Interface is a new `exposes`, not a new Interaction.
-- **New node:** `create_node`, `link_nodes`, write its sections with `patch_node_territory` (`shape` lists them), claim its files with `set_implementation_files`, link tests with `set_test_files`.
-- **Shipped node:** its contract changes → `open_next({ node_id, change, reason })` and ship the revision; only its files change → edit in place and keep its text true. One feature across several nodes shares one `change` id; `get_blast_radius` shows who it reaches.
-- **Rules and decisions:** a rule for one node's work is `patch_node_rules`, a rule for everything `patch_project_rules`; a choice between viable designs is `record_decision` on the node it shapes.
-
-## Never
-
-- Invent tickets or plans outside the graph
-- Claim a new behavior's files onto an existing node to avoid creating one
-- Hand off while `run_check` fails or the graph still describes the previous behavior
-- Reword a checklist item so it can be ticked: tick it by `id`, with `note` or `not_applicable`
+- **Find first:** `orient_for_work({ query })`, then `orient_for_work({ node_id })`. The same behavior on a new Interface is a new `exposes`.
+- **New node:** `create_node` with edges, sections via `patch_node_territory`, claims and tests via `set_implementation_files`, then `update_node_status`: `ready`, `in-progress` before the code, `ship`.
+- **Shipped node:** prefer a new node that depends on it; `get_blast_radius` shows its reach. `open_next` is refused once with the node's history; retry with `force: true` and `why` only if it must change.
+- **One piece of work, one `change` id**; `update_node_status({ scope: "change" })` moves its nodes together.
+- **Rules and decisions:** a node's rule via `patch_node_territory({ rules })`, a rule for all work via `patch_project`; a choice between viable designs via `record_decision`.
+- **Reference:** `get_spec({ topic: "skill:plan-project" })` (modeling, reopening, refactoring), `skill:define-entities` (writing nodes).

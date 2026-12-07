@@ -37,6 +37,3 @@ Evidence: in a working copy with open evolutions, `i-export-map.next.mdx` went f
 - [x] Fix implemented — note: `splitContext` also returns `separator`; `patchNodeTerritory` writes it back (a whole-body write gets one blank line unless the new body starts with its own) and `promoteNextSlot` keeps the next file's separator and joins the rebuilt frontmatter with its line endings
 - [x] Regression test added — note: `honesty.test.mjs` runs replace, section, toggle, and description patches, whole-body writes, a `get_node_context` round trip, and an open_next + ship on CRLF territory, and fails on the old code; `npm test` passes
 
-## Attachments
-
-_None._

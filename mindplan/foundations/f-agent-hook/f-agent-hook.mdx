@@ -2,18 +2,15 @@
 id: f-agent-hook
 type: Foundation
 title: "Agent hook"
-description: "Adapter — the Claude Code PreToolUse hook that denies host Edit/Write on mindplan/** (reads stay free) and names the MindPlan tool to use: installing it into .claude/settings.json, reporting its status, and deciding each hook call."
+description: "The Claude Code write guard: denies a host file write into a project's planning tree and names the MindPlan tool to use, and installs that hook into a project's Claude Code settings or reports whether it is there."
 state: stable
-shipped_at: 2026-11-08T17:42:36.811Z
-revisions: 2
-churn: 1.999
-churn_behavior: 1
+shipped_at: 2026-12-07T15:43:54.673Z
 created_at: 2026-11-08T15:45:10.600Z
-updated_at: 2026-11-08T17:42:36.811Z
+updated_at: 2026-12-07T15:43:54.673Z
 implements:
   - src/foundations/f-agent-hook/
 tests:
-  - src/foundations/f-test-harness/rule-checks.test.mjs
+  - src/foundations/f-test-harness/claude-plugin.test.mjs
 role: adapter
 ---
 
@@ -21,21 +18,25 @@ role: adapter
 
 ## Purpose
 
-The rule "write `mindplan/` only through the MindPlan tools" is prose; an agent under pressure edits a node file directly anyway. This Foundation turns it into a client-side gate for Claude Code: a `PreToolUse` hook that denies host file writes on `mindplan/**` and names the MindPlan tool to use instead. Reads (Read, Grep, Glob) stay free: the server's guarantees hang on the write path.
+Keeps an agent in Claude Code from writing the graph with its own file tools, since only the MindPlan tools keep the graph consistent. Reading the graph stays free. It also lets a project that does not use the MindPlan plugin install the same guard in its Claude Code settings.
 
-## Shared Substrate Spec
+## Contract
 
-Intended files: `src/foundations/f-agent-hook/hook.ts`. No dependency on other Foundations (fs and path only).
-
-- `hookCommand(root)`: `HOOK_COMMAND` (`npx --no-install mindplan-mcp hook pre-tool-use`) when the project has `mindplan-mcp` in its `node_modules`, else `npx -y mindplan-mcp@<this package's version> hook pre-tool-use` for a project that runs the server through npx alone; an installed hook is recognized in either form. `HOOK_MATCHER` `Edit|MultiEdit|Write|NotebookEdit`, `HOOK_SETTINGS_PATH` `.claude/settings.json` (under the project root).
-- `isClaudeCodeProject(root)`: the root has `.claude/` or `CLAUDE.md`. `hookInstalled(root)`: some PreToolUse hook command contains `mindplan-mcp hook pre-tool-use`.
-- `installHook(root)`: merges `{ matcher, hooks: [{ type: "command", command }] }` into `hooks.PreToolUse`, creating the file when missing and keeping every other key and hook; idempotent; Blocked (nothing overwritten) on invalid JSON or a `hooks` / `PreToolUse` of the wrong type. Rewrites the file as 2-space JSON.
-- `hookReply(root, install)`: the `hook` field `setup_project` and `upgrade_project` return — `{ installed: true, path }`, `{ installed: false, offer }` in a Claude Code project without it, or none — and the `changed_files` entry when it wrote.
-- `preToolUseDecision(input, cwd)`: the deny JSON (`hookSpecificOutput.permissionDecision: "deny"` with a reason naming `patch_node_territory` / `patch_node_rules` / `patch_project_rules`) when an Edit, MultiEdit, Write, or NotebookEdit targets (`file_path`, `notebook_path`, or `path`) a file inside `<root>/mindplan/` or inside a `mindplan/` folder holding `version.json`; null for every other tool (Read, Grep, and Glob included, so a hook installed with the older, wider matcher allows reads too) and on malformed input. Backslashes and Git Bash `/d/...` paths are handled; comparison is case-insensitive on win32.
-- Used by `i-setup-project`, `i-upgrade-graph` (install, status) and `if-cli` (`mindplan-mcp hook pre-tool-use`).
+- **One decision per hook call.** Given a pre-tool-use payload:
+  - only the host write tools are judged: `Edit`, `MultiEdit`, `Write`, `NotebookEdit`; every other tool gets no answer here (shell commands are left to the push guard);
+  - the target path is resolved against the payload's working directory; the project is the nearest folder at or above it that holds a planning tree;
+  - the write is denied when the target lies inside that planning tree, or inside any other planning tree that carries a version stamp;
+  - the deny reason says the graph is written only through the MindPlan tools and names `patch_node_territory`, `patch_project`, `create_node`, `link_nodes`, and `set_implementation_files`.
+  A target outside the graph, a malformed payload, or an error while deciding gets no answer, which allows the call. Windows paths are compared without case, and Git Bash drive paths are understood.
+- **Install.** Adds one pre-tool-use entry, matching the four write tools plus `Bash` and `PowerShell`, to the project's Claude Code settings, creating the settings when missing. Every other key, hook, and entry is kept. When any MindPlan pre-tool-use hook is already there, local or pinned to a version, nothing is written. The installed command runs the project's own copy of `mindplan-mcp` without downloading when the project has one installed, and otherwise runs this package version through npx. Settings that are not valid JSON, not an object, or hold a malformed hooks block are `Blocked:` with the fix, and nothing is written.
+- **Status for setup.** With `install_hook`, it installs and reports the hook as installed, listing the settings in `changed_files` only when they were written. Without it: reports an installed hook; in a project that uses Claude Code but lacks the hook, offers the call with `install_hook: true`; otherwise says nothing.
 
 ## Acceptance Criteria
 
-- Installing twice writes once and keeps existing settings and hooks
-- The hook denies an Edit or Write of a node file under `mindplan/` and allows Read, Grep, and Glob there; malformed input prints nothing
-- Verified by `rule-checks.test.mjs`
+- A host `Write` or `Edit` into the planning tree is denied, and the reason names the MindPlan tools.
+- A `Read`, `Grep`, or `Glob` of the graph, and a write outside it, get no answer.
+- A write into the planning tree of another checkout that has a version stamp is denied.
+- A malformed payload never makes the hook fail; it gets no answer.
+- Installing twice leaves one entry, and every other key and hook in the settings stays as it was.
+- Invalid settings are refused and left untouched.
+- A Claude Code project without the hook gets the install offer from `setup_project`; a project that does not use Claude Code gets none.

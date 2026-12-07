@@ -9,50 +9,33 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 import { blocked } from "../../foundations/f-compiler-rules/rules.js";
 import { packageVersion } from "../../foundations/f-territory-store/version.js";
+import { getSkill } from "./skills.js";
 
 /** Stable topic ids: each names the SPEC headings it returns, in order. */
 export const SPEC_TOPICS: Record<string, { title: string; headings: string[] }> = {
-  "territory-shape": {
-    title: "Required sections per node type and the gates that check them",
-    headings: ["Minimum Territory Shape"],
-  },
-  lifecycle: {
-    title: "Build pipeline states and transitions",
-    headings: ["Build pipeline (Foundation / Interaction / Interface)"],
-  },
-  bugs: { title: "Bug lifecycle", headings: ["Bug lifecycle", "Bug initial state"] },
-  version: {
-    title: "The version stamp, migration level, and the version gate (setup_project, upgrade_project)",
-    headings: ["Version stamp (`mindplan/version.json`)", "Version gate"],
-  },
-  "atomic-ops": {
-    title: "Atomic Ops and the Completion Check",
-    headings: ["Atomic Operations", "Rule 5 — The Completion Check"],
-  },
-  versioning: { title: "Shipped nodes, open_next, and Territory Completeness", headings: ["Versioning"] },
-  "change-ids": { title: "Change ids and one status call per change", headings: ["Change ids", "One status call"] },
-  neighbors: { title: "Source, neighbor, or unaffected in a blast radius", headings: ["Pull-in", "Classes"] },
-  "planned-wiring": {
-    title: "Planned edges on shipped nodes, and files a revision adds in another node's folder",
-    headings: ["Planned edges", "Attributed files"],
-  },
-  decisions: { title: "The decision gate and decision records", headings: ["Rule 12 — Decision gate", "Decision records"] },
-  "open-closed": { title: "Fan-in, churn, hotspots, and change additivity", headings: ["Open–closed signals"] },
-  imports: {
-    title: "The import matrix, package ownership, and the check gate",
-    headings: ["Ownership split (Interaction owns the body; Interface mounts)", "Rule 9 — Taxonomy enforcement and Interaction Independence"],
-  },
-  ownership: { title: "Declared file ownership and the source universe", headings: ["Declared file ownership"] },
-  orientation: { title: "The orientation write gate", headings: ["Orientation gate"] },
-  rules: { title: "Project rules and node rules", headings: ["Project brief (`mindplan/project.md`)", "Node rules"] },
-  "rule-checks": { title: "Machine checks on project and node rules (check: lines)", headings: ["Rule checks"] },
-  checks: { title: "The offline integrity check", headings: ["Offline integrity check (`mindplan-mcp check`)"] },
-  replies: { title: "Reply budget, lean drift, and what replies leave out once sent", headings: ["Replies"] },
-  hook: {
-    title: "The Claude Code hooks (write guard, session-start brief, stop check) and the plugin",
-    headings: ["Claude Code hooks and plugin (`mindplan-mcp hook <name>`)"],
-  },
-  errors: { title: "Canonical Blocked messages", headings: ["Appendix A — Canonical error catalog"] },
+  concepts: { title: "The concepts in one example, and how work moves", headings: ["The concepts in one example", "How work moves"] },
+  glossary: { title: "Every term the specification uses", headings: ["Glossary"] },
+  territory: { title: "Directory layout, the project brief, and the version stamp", headings: ["Directory layout", "Project brief and dialect delivery", "Version stamp and migration"] },
+  ownership: { title: "File ownership and the config", headings: ["File ownership", "Config (`mindplan/config.json`)"] },
+  imports: { title: "The ownership split and the import rules", headings: ["Ownership split and import rules"] },
+  taxonomy: { title: "Node types, Foundation roles, ids, and edges", headings: ["Types", "Foundation roles", "Identifiers and names", "Edges"] },
+  "node-text": { title: "What a node says: behavior, required sections, and the text gates", headings: ["Behavior, not implementation", "Required sections", "Gates on the text"] },
+  checklist: { title: "The checklist and the Completion Check", headings: ["Checklist"] },
+  rules: { title: "Project rules and node rules", headings: ["Project brief and dialect delivery", "Rules"] },
+  tests: { title: "Linked tests", headings: ["Tests"] },
+  log: { title: "The change log", headings: ["Change log", "Log file (`log/<change>.md`)"] },
+  decisions: { title: "Decision records and the decision gate", headings: ["Decisions", "Decision gate", "Decision file (`decisions/<decision-id>.md`)"] },
+  lifecycle: { title: "Build and Bug pipelines, shipping, and computed states", headings: ["Build pipeline (Foundation, Interaction, Interface)", "Bug lifecycle", "Shipping does not wait on dependencies", "Computed states"] },
+  revisions: { title: "Revisions, the Reopen refusal, and stale revisions", headings: ["Revisions", "Revision file (`revisions/<change>/<id>.mdx`)"] },
+  refactoring: { title: "Refactoring a node that keeps changing", headings: ["Refactoring a node that keeps changing (guidance)"] },
+  changes: { title: "Change ids", headings: ["Changes"] },
+  "compiler-rules": { title: "The error contract and the transition rules", headings: ["Error contract", "Rules", "Enforcement order"] },
+  check: { title: "The check: what it sees, its failures, base, and output", headings: ["What the check sees", "Failures", "Base, output, warnings", "Check before handoff"] },
+  gates: { title: "The version, project rules, and orientation gates", headings: ["Gates"] },
+  tools: { title: "Tool conventions", headings: ["Conventions"] },
+  cli: { title: "The CLI", headings: ["CLI"] },
+  hooks: { title: "Hooks and the Claude Code plugin", headings: ["Hooks and Plugin"] },
+  errors: { title: "Every Blocked kind and what clears it", headings: ["Appendix A — `Blocked:` kinds"] },
 };
 
 /** A file shipped with the package (templates/, SPEC.md), found by walking up from this module. */
@@ -111,14 +94,22 @@ function topicList(all: Heading[]): Record<string, unknown> {
 
 /**
  * One part of the running package's SPEC.md: `{ topic, version, text }`. `topic` is a stable id
- * from `SPEC_TOPICS` or a tool name (its `#### \`<tool>\`` entry). Without one it lists the ids.
+ * from `SPEC_TOPICS`, a tool name (its `#### \`<tool>\`` entry), or `skill:<name>` (a bundled skill,
+ * `file` one of its supporting files). Without one it lists the ids and the skills.
  */
-export function getSpec(args: { topic?: string } = {}): Record<string, unknown> {
+export function getSpec(args: { topic?: string; file?: string } = {}): Record<string, unknown> {
   const lines = loadSpec();
   const all = headings(lines);
   const version = packageVersion();
   const topic = args.topic?.trim();
-  if (!topic) return { version, ...topicList(all) };
+  if (!topic) {
+    if (args.file !== undefined) throw blocked('get_spec: file needs topic "skill:<name>".');
+    return { version, ...topicList(all), skills: (getSkill().skills as unknown[]) ?? [] };
+  }
+  if (topic.startsWith("skill:")) {
+    return { topic, version, ...getSkill({ name: topic.slice("skill:".length), file: args.file }) };
+  }
+  if (args.file !== undefined) throw blocked('get_spec: file applies only to topic "skill:<name>".');
 
   const known = SPEC_TOPICS[topic];
   const wanted = known ? known.headings : [`\`${topic}\``];
@@ -126,7 +117,7 @@ export function getSpec(args: { topic?: string } = {}): Record<string, unknown> 
   if (!known && !found[0]) {
     throw blocked(
       `get_spec: unknown topic "${topic}". Valid topics: ${Object.keys(SPEC_TOPICS).join(", ")}; ` +
-        `or a tool name such as run_check. Call get_spec() to list them.`
+        `a tool name such as run_check, or skill:<name>. Call get_spec() to list them.`
     );
   }
   const missing = wanted.filter((_, i) => !found[i]);

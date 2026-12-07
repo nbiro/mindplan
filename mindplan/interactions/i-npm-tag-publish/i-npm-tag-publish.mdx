@@ -5,8 +5,6 @@ title: "Publish on merge to main"
 description: "On every push to main, GitHub Actions publishes package.json's version to npm via OIDC Trusted Publishing when that version is not on the registry yet, then tags it vX.Y.Z; a push without a version bump publishes nothing."
 state: stable
 shipped_at: 2026-10-28T16:41:30.469Z
-revisions: 2
-churn: 1.936
 created_at: 2026-07-19T20:19:48.978Z
 updated_at: 2026-10-28T16:41:30.469Z
 belongs_to:
@@ -65,7 +63,7 @@ Must be stable before this Interaction can ship:
 - `f-npm-registry` — OIDC **contract** documented (live UI binding is this Interaction's Atomic Op, post–first claim)
 - `f-github-actions` — CI substrate + OIDC permission conventions documented
 
-## Execution Logic
+## Behavior
 
 Belongs to: `j-npm-publish`. Depends on: `f-github-actions`, `f-npm-registry`. Runs the script owned by `i-npm-publish`.
 
@@ -127,6 +125,3 @@ Workflow-level `concurrency: { group: publish, cancel-in-progress: false }` queu
 - **OIDC / Trusted Publisher misconfigured:** fix the npm binding; do not add `NPM_TOKEN` without a product decision
 - **Broken published version:** bump patch in a new PR and merge; never unpublish or move a tag
 
-## Attachments
-
-Optional: successful Actions run URLs or screenshots under `attachments/`.

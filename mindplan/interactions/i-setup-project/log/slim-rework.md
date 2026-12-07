@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: setup_project also migrates a level-4 graph to level 5 (replacing upgrade_project), ignores the derived map, and offers or installs the Claude Code hook.
+- Date: 2026-12-07

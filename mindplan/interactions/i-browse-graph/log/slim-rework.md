@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: list_areas and list_decisions are gone; decisions come from get_mindplan_graph fields, and the graph reply is no longer budget-paged.
+- Date: 2026-12-07

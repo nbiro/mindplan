@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: get_blast_radius drops fan-in hints, paging, rules impact, planned edges and additivity; a change reply lists members, new_nodes and revised.
+- Date: 2026-12-07

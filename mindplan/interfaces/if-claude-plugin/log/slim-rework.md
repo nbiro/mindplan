@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The pre-tool-use hook also guards git push; the launcher falls back to npx and, when it cannot run a hook, says so instead of staying silent; minimum hook version is 0.28.0.
+- Date: 2026-12-07

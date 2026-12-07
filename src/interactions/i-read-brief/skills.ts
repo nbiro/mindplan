@@ -1,5 +1,5 @@
 /**
- * Served skills — owned by i-read-brief: get_skill lists and returns the skills bundled under
+ * Served skills — owned by i-read-brief: get_spec (topic "skill:<name>") lists and returns the skills bundled under
  * templates/agent/skills/<name>/, so an agent always reads the guidance of the server it talks to
  * (decision d-skills-served-by-server).
  */
@@ -14,7 +14,7 @@ const SKILL_FILE = "SKILL.md";
 function skillsRoot(): string {
   const dir = findPackageFile("templates", "agent", "skills");
   if (!dir) {
-    throw blocked("get_skill could not find templates/agent/skills. Reinstall mindplan-mcp so the skills ship with the package.");
+    throw blocked("get_spec skill could not find templates/agent/skills. Reinstall mindplan-mcp so the skills ship with the package.");
   }
   return dir;
 }
@@ -54,14 +54,14 @@ function splitFrontmatter(raw: string): { body: string; description: string } {
 }
 
 /**
- * get_skill: without name, the list of skills; with name, the skill's text and supporting files;
+ * get_spec skill: without name, the list of skills; with name, the skill's text and supporting files;
  * with file, one supporting file. Unknown names and files are Blocked with the valid ones.
  */
 export function getSkill(args: { name?: string; file?: string } = {}): Record<string, unknown> {
   const root = skillsRoot();
   const names = skillNames(root);
   if (args.name === undefined) {
-    if (args.file !== undefined) throw blocked("get_skill: file needs name (the skill it belongs to).");
+    if (args.file !== undefined) throw blocked("get_spec skill: file needs name (the skill it belongs to).");
     return {
       skills: names.map((name) => {
         const dir = path.join(root, name);
@@ -74,7 +74,7 @@ export function getSkill(args: { name?: string; file?: string } = {}): Record<st
     };
   }
   if (!names.includes(args.name)) {
-    throw blocked(`get_skill: no skill "${args.name}". Skills: ${names.join(", ")}.`);
+    throw blocked(`get_spec skill: no skill "${args.name}". Skills: ${names.join(", ")}.`);
   }
   const dir = path.join(root, args.name);
   const files = supportingFiles(dir);
@@ -82,7 +82,7 @@ export function getSkill(args: { name?: string; file?: string } = {}): Record<st
     const file = args.file.replace(/\\/g, "/");
     if (!files.includes(file)) {
       throw blocked(
-        `get_skill: skill "${args.name}" has no file "${args.file}". Files: ${files.length > 0 ? files.join(", ") : "(none)"}.`
+        `get_spec skill: skill "${args.name}" has no file "${args.file}". Files: ${files.length > 0 ? files.join(", ") : "(none)"}.`
       );
     }
     return { name: args.name, file, text: fs.readFileSync(path.join(dir, ...file.split("/")), "utf-8").replace(/\r\n/g, "\n") };

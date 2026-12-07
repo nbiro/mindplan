@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Config keeps only sources, exclude, base, decisions, shape and rule_checks; it lost hotspot, fan, search, reply and test settings and gained the check's base resolution.
+- Date: 2026-12-07

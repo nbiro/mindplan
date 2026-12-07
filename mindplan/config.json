@@ -2,8 +2,5 @@
   "sources": [
     "src/**"
   ],
-  "exclude": [],
-  "tests": {
-    "command": "npm run test:files -- {files}"
-  }
+  "exclude": []
 }

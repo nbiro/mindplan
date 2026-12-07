@@ -8,10 +8,7 @@
 
 import * as path from "path";
 import type { MindPlanEdge, MindPlanGraph, MindPlanNode, NodeType } from "../f-domain-model/types.js";
-import type { SearchDoc } from "../f-search-index/index-db.js";
-import type { Embedder } from "../f-search-index/embedder.js";
-import { keywordRankDocs } from "../f-search-index/keyword-js.js";
-import { prepareSearch, refreshSearch, warmSearch, type SearchBackend } from "../f-search-index/service.js";
+import { keywordRankDocs, type SearchDoc } from "./keyword.js";
 
 export const DEFAULT_FIND_LIMIT = 5;
 export const MAX_FIND_LIMIT = 20;
@@ -392,8 +389,6 @@ export function searchDocs(graph: MindPlanGraph, readBody?: BodyReader, root = "
 export const RRF_K = 60;
 /** Each half contributes at most this many ranked ids. */
 export const FUSION_DEPTH = 50;
-/** A semantic hit counts only within this cosine distance of the query's best hit. */
-export const SEMANTIC_WINDOW = 0.12;
 /**
  * Bonus for a node one belongs_to / depends_on / exposes / mounts link from a top-3 node: one rank
  * step at the top of the fused list, so it breaks near-ties toward the linked node and never
@@ -482,98 +477,30 @@ export interface SearchOptions {
   limit?: number;
   /** A Capability id: rank only that Capability's members (`areaMembers`). */
   area?: string;
-  /**
-   * The keyword half: FTS5 when the cache has it (`auto`, the default), else the JS BM25; `js`
-   * always uses the JS BM25 (the eval measures it on every runtime).
-   */
-  keywordEngine?: "auto" | "js";
-  /** Project root of the search cache. */
+  /** Project root (heading memo key). */
   root: string;
   /** Reads bodies for section headings. */
   readBody?: BodyReader;
-  /**
-   * Overrides the model: tests pass fixture vectors; null forces keyword-only. A given embedder
-   * embeds every stale node before ranking.
-   */
-  embedder?: Embedder | null;
 }
 
 /**
- * Hybrid ranking of `graph` for `query`. The type filter applies first and retired nodes never
- * rank. Returns the `RankedMatch` shape of `rankNodes`. A cache or model problem never fails the
- * search: the keyword half falls back to token scoring and the semantic half is skipped.
+ * Keyword ranking of `graph` for `query` (SPEC §9.3 orient_for_work): BM25 over id, title,
+ * description, aliases, headings, and claim paths, a path match above that, an exact id first, and
+ * a small boost for nodes linked to the top three. The type filter applies first and retired nodes
+ * never rank.
  */
-export async function searchNodes(
-  graph: MindPlanGraph,
-  query: string,
-  opts: SearchOptions
-): Promise<RankedMatch[]> {
+export async function searchNodes(graph: MindPlanGraph, query: string, opts: SearchOptions): Promise<RankedMatch[]> {
   const q = query.trim();
   if (!q) return [];
   const limit = Math.min(Math.max(opts.limit ?? DEFAULT_FIND_LIMIT, 1), MAX_FIND_LIMIT);
   const docs = searchDocs(graph, opts.readBody, opts.root);
-  const backend = await prepareSearch(
-    opts.root,
-    docs,
-    opts.embedder !== undefined ? { embedder: opts.embedder, waitForVectors: true } : {}
-  );
-  try {
-    return await rankWith(graph, q, opts, limit, docs, backend);
-  } finally {
-    backend.release();
-  }
-}
-
-/** `searchNodes` over a prepared backend: keyword, semantic, and path rankings fused. */
-async function rankWith(
-  graph: MindPlanGraph,
-  q: string,
-  opts: SearchOptions,
-  limit: number,
-  docs: SearchDoc[],
-  backend: SearchBackend
-): Promise<RankedMatch[]> {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const docById = new Map(docs.map((d) => [d.id, d]));
   const inArea = opts.area ? areaMembers(graph, opts.area) : null;
   const candidates = new Set(
-    docs
-      .filter((d) => !d.retired && (!opts.type || d.type === opts.type) && (!inArea || inArea.has(d.id)))
-      .map((d) => d.id)
+    docs.filter((d) => !d.retired && (!opts.type || d.type === opts.type) && (!inArea || inArea.has(d.id))).map((d) => d.id)
   );
-
-  let keyword: string[] | null = null;
-  if (opts.keywordEngine !== "js") {
-    try {
-      keyword =
-        backend.index?.keyword(q, candidates, FUSION_DEPTH, {
-          type: opts.type,
-          ...(inArea ? { ids: [...candidates] } : {}),
-        }) ?? null;
-    } catch (err) {
-      // Another server may be rebuilding the file; this call ranks in JS instead.
-      console.error(
-        `MindPlan search: keyword query failed (${err instanceof Error ? err.message : String(err)}).`
-      );
-    }
-  }
-  // No FTS5 (Node 22.13's SQLite), no cache, or a failed query: the same BM25 in plain JS.
-  keyword ??= keywordRankDocs(docs, q, candidates, FUSION_DEPTH);
-
-  let semantic: string[] = [];
-  if (backend.index && backend.embedder) {
-    try {
-      const [vector] = await backend.embedder.embed([q], "query");
-      const hits = backend.index.semantic(vector, candidates, FUSION_DEPTH);
-      const best = hits[0]?.score ?? 0;
-      semantic = hits.filter((h) => h.score >= best - SEMANTIC_WINDOW).map((h) => h.id);
-    } catch (err) {
-      console.error(
-        `MindPlan search: query embedding failed (${err instanceof Error ? err.message : String(err)}).`
-      );
-    }
-  }
-
+  const keyword = keywordRankDocs(docs, q, candidates, FUSION_DEPTH);
   const pq = pathQuery(q);
   const paths = pq
     ? [...candidates]
@@ -584,11 +511,11 @@ async function rankWith(
     : [];
   const qLower = q.toLowerCase();
   const exact = candidates.has(qLower) ? qLower : null;
-
-  return fuseRankings([keyword, semantic], { docs: docById, exact, paths })
+  return fuseRankings([keyword], { docs: docById, exact, paths })
     .slice(0, limit)
     .map(({ id, score }) => ({ ...toSummary(byId.get(id)!), score, area: docById.get(id)!.area }));
 }
+
 
 /**
  * The members of a Capability: the Capability, the active Interactions that belong to it, the
@@ -618,23 +545,4 @@ export function areaMembers(graph: MindPlanGraph, capabilityId: string): Set<str
   return members;
 }
 
-/** After a graph write: sync the search cache now and embed what changed in the background. */
-export function refreshSearchIndex(graph: MindPlanGraph, root: string, readBody?: BodyReader): void {
-  try {
-    refreshSearch(root, searchDocs(graph, readBody, root));
-  } catch (err) {
-    console.error(`MindPlan search: refresh failed (${err instanceof Error ? err.message : String(err)}).`);
-  }
-}
 
-/**
- * Server start: load the model in the background, then index and embed the whole graph as it is
- * once the model is ready. Never rejects; a tool call never waits on it.
- */
-export function warmSearchIndex(
-  root: string,
-  loadGraph: () => MindPlanGraph,
-  readBody?: BodyReader
-): Promise<void> {
-  return warmSearch(root, () => searchDocs(loadGraph(), readBody, root));
-}

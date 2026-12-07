@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: One modeless check: plans invisible, drift, stale-text, fan-in/out and merge modes gone, Changed files and Graph rules added; it also runs the stop hook and push guard.
+- Date: 2026-12-07

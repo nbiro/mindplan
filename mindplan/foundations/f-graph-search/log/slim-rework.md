@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Search is keyword-only with no index or model; rule and decision inheritance are gone, and it gained the parsing of rules' command checks.
+- Date: 2026-12-07

@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Node rules and aliases moved in here, wording fixes (reason: text) and confirm are added; splits, attachments, slot and decisions edits are gone; shipped text goes only to a revision.
+- Date: 2026-12-07

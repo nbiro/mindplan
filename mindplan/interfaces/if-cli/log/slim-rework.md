@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The CLI gains doctor and force-unship, the hook pre-tool-use adds the push guard, check takes only --base and --root; merge modes, after-merge, and the init notice are gone.
+- Date: 2026-12-07

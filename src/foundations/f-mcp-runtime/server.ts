@@ -18,7 +18,6 @@ import {
   projectRoot,
   territoryBodyReader,
 } from "../f-territory-store/store.js";
-import { warmSearchIndex } from "../f-graph-search/search.js";
 import { withRoot } from "../f-source-index/root-scope.js";
 import { enableOrientationGate } from "../f-orientation-ledger/ledger.js";
 import { packageVersion } from "../f-territory-store/version.js";
@@ -119,29 +118,8 @@ async function runMcpServer(): Promise<void> {
     if (server.server.getClientVersion() === undefined) exitWith("stdin closed before initialize", 0);
     stderrLine("mindplan-mcp: exiting (stdin closed)");
   });
-  // Background: load the search model, then index the graph. Tool calls never wait on it. It starts
-  // once the client is initialized, on a later turn of the event loop: the graph load is
-  // synchronous, so starting it at connect held the initialize reply until a large graph had
-  // loaded. A legacy file the warm-up's graph load removes is reported on stderr here, so it never
-  // lands in an unrelated tool call's changed_files.
-  let warming = false;
   server.server.oninitialized = () => {
-    if (warming) return;
-    warming = true;
-    setImmediate(() => {
-      testCrash();
-      console.error("MindPlan: search warm-up started");
-      const loadForSearch = () => {
-        const graph = loadGraph();
-        for (const entry of drainRemovedLegacyFiles()) {
-          console.error(`MindPlan: removed ${entry.from} (kept ${entry.to})`);
-        }
-        return graph;
-      };
-      // The warm-up is pinned to the server's root: its later graph load never follows a call's `root`.
-      const root = projectRoot();
-      void withRoot(root, () => warmSearchIndex(root, loadForSearch, territoryBodyReader()));
-    });
+    setImmediate(() => testCrash());
   };
   const transport = new StdioServerTransport();
   await server.connect(transport);

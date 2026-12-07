@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: create_node takes the new node's edges; link_nodes adds and removes (unlink_nodes is gone) and routes a shipped node's edge into a change's revision; planned edges and rules blocks are gone.
+- Date: 2026-12-07

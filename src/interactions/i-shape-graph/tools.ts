@@ -1,30 +1,14 @@
 /**
- * MCP tool definitions owned by i-shape-graph: names, when-to-call descriptions, input schemas, and
- * handlers. if-mcp-tools mounts them with the shared envelope.
+ * MCP tool definitions owned by i-shape-graph: `create_node` and `link_nodes` (SPEC §9.4).
+ * if-mcp-tools mounts them with the shared envelope.
  */
 
 import { z } from "zod";
-import {
-  EDGE_TYPES,
-  NODE_TYPES,
-  FOUNDATION_ROLES,
-} from "../../foundations/f-domain-model/types.js";
-import {
-  defineTool,
-  type ToolDef,
-  VERBOSE,
-  NODE_ID,
-  CHANGE_ID,
-  CHANGE_REF,
-  ALIASES,
-  READINESS_HINT,
-} from "../../foundations/f-tool-kit/tool.js";
-import {
-  createNode,
-  linkNodes,
-  MAX_BATCH_EDGES,
-  unlinkNodes,
-} from "./handlers.js";
+import { EDGE_TYPES, FOUNDATION_ROLES, NODE_TYPES } from "../../foundations/f-domain-model/types.js";
+import { ALIASES, CHANGE_ID, CHANGE_REF, NODE_ID, defineTool, type ToolDef } from "../../foundations/f-tool-kit/tool.js";
+import { MAX_BATCH_EDGES, createNode, linkNodes } from "./handlers.js";
+
+const EDGE_TYPE = z.enum(EDGE_TYPES);
 
 /** The MCP tools i-shape-graph owns; if-mcp-tools mounts them. */
 export const TOOLS: ToolDef[] = [
@@ -32,98 +16,48 @@ export const TOOLS: ToolDef[] = [
     "create_node",
     {
       kind: "write",
-      title: "Create node",
+      title: "Create a node",
       description:
-        "Call when reuse found no node, before any new-feature code. " +
-        "Creates a Capability, Interaction, Interface, Foundation (role required), or Bug with its <id>.mdx scaffold; claim files later with set_implementation_files. " +
-        "Returns shape: the sections its first transition checks, each present, missing, or stub. " +
-        'Details: get_spec({ topic: "create_node" }).',
+        "Call when no existing node fits, before any code for the new behavior. Creates a Capability, Interaction, Interface, Foundation (role required), or Bug in draft, with its outgoing edges. Returns { node_id, shape, changed_files }.",
       inputSchema: {
-        verbose: VERBOSE,
-        id: NODE_ID.describe("Unique slug id for the node, e.g. bug-checkout-race."),
-        type: z.enum(NODE_TYPES).describe("Capability | Interaction | Interface | Foundation | Bug"),
-        title: z.string().min(1).describe("Human-readable title (written to <id>.mdx frontmatter)."),
-        description: z.string().describe("Short description (written to <id>.mdx frontmatter)."),
-        role: z
-          .enum(FOUNDATION_ROLES)
-          .optional()
-          .describe("Required for Foundation: assembler | infra | design-system | adapter."),
-        change: CHANGE_ID.optional().describe(
-          "Optional change id (a slug) that ties this new Foundation, Interaction, or Interface to other revisions of one change."
-        ),
+        id: NODE_ID.describe("A unique slug, e.g. i-split-check."),
+        type: z.enum(NODE_TYPES),
+        title: z.string().min(1).describe("Stable name: a verb phrase for an Interaction."),
+        description: z.string().describe("What it does now, at most 300 characters."),
+        role: z.enum(FOUNDATION_ROLES).optional().describe("Required for a Foundation."),
+        change: CHANGE_ID.optional().describe("The change id this node belongs to."),
         change_ref: CHANGE_REF,
         aliases: ALIASES,
+        edges: z
+          .array(z.object({ edge_type: EDGE_TYPE, target_id: NODE_ID }))
+          .max(MAX_BATCH_EDGES)
+          .optional()
+          .describe("The new node's outgoing edges, written all or none."),
       },
     },
-
-      ({ id, type, title, description, role, change, change_ref, aliases, verbose }) =>
-        createNode({ id, type, title, description, role, change, change_ref, aliases, verbose })
+    (args) => createNode(args)
   ),
   defineTool(
     "link_nodes",
     {
-      kind: "write",
-      title: "Link nodes",
+      kind: "destructive",
+      title: "Add or remove edges",
       description:
-        "Call when two existing nodes should be connected; pass edges to add several in one call (all or none: one Blocked edge writes nothing, one rules block for all). " +
-        "Adds a DAG edge. Legal: Interaction -belongs_to-> Capability; Interaction|Interface -depends_on-> Foundation; Foundation -depends_on-> Foundation; " +
-        "Interface -exposes-> Interaction; Foundation -mounts-> Interface; Interaction -leads_to-> Interaction; Bug -affects-> Interaction|Interface|Foundation. " +
-        "On a shipped node with an open revision the edge goes to it as a delta (change picks the revision when several are open); " +
-        "with change and no open revision of it, the edge is planned under that change (live graph unchanged; applied when open_next opens the node with that change; it orients the source itself). " +
-        "change on a never-shipped node of another change is Blocked. " +
-        READINESS_HINT +
-        ' Details: get_spec({ topic: "link_nodes" }).',
+        "Call to add or remove edges between existing nodes, one or a batch (all or none). An edge on a shipped node needs change: it goes into that change's revision, opened as a draft when missing.",
       inputSchema: {
-        verbose: VERBOSE,
-        source_id: NODE_ID.optional().describe("The id of the edge source node (one edge; or pass edges)."),
-        target_id: NODE_ID.optional().describe("The id of the edge target node (one edge; or pass edges)."),
-        edge_type: z
-          .enum(EDGE_TYPES)
-          .optional()
-          .describe("belongs_to | depends_on | exposes | leads_to | affects | mounts"),
+        source_id: NODE_ID.optional(),
+        target_id: NODE_ID.optional(),
+        edge_type: EDGE_TYPE.optional(),
+        remove: z.boolean().optional().describe("Remove the edge instead of adding it."),
         edges: z
-          .array(
-            z.object({
-              source_id: NODE_ID,
-              target_id: NODE_ID,
-              edge_type: z.enum(EDGE_TYPES),
-            })
-          )
+          .array(z.object({ source_id: NODE_ID, target_id: NODE_ID, edge_type: EDGE_TYPE, remove: z.boolean().optional() }))
           .min(1)
           .max(MAX_BATCH_EDGES)
           .optional()
-          .describe(
-            "Several edges in one call, in place of source_id, target_id, and edge_type. Each lands where a single call would put it; each is checked against the graph the earlier ones leave; one Blocked edge writes nothing."
-          ),
-        change: CHANGE_ID.optional().describe(
-          "The source's open revision to write the edge to; when the source is shipped and has no open revision of it, plan the edge under this change id. Applies to every edge of a batch."
-        ),
+          .describe("Several edges in one call."),
+        change: CHANGE_ID.optional().describe("On a shipped source: the change whose revision takes the edge."),
       },
     },
-
-      ({ source_id, target_id, edge_type, edges, change, verbose }) =>
-        linkNodes({ source_id, target_id, edge_type, edges, change, verbose })
-  ),
-  defineTool(
-    "unlink_nodes",
-    {
-      kind: "destructive",
-      title: "Unlink nodes",
-      description:
-        "Call when an existing edge should go away. " +
-        "Removes the edge(s) from source to target; with an open revision it is a delta (change picks the revision), with change and no revision of it only that change's planned edges go. " +
-        READINESS_HINT +
-        ' Details: get_spec({ topic: "unlink_nodes" }).',
-      inputSchema: {
-        verbose: VERBOSE,
-        source_id: NODE_ID.describe("The id of the edge source node."),
-        target_id: NODE_ID.describe("The id of the edge target node."),
-        change: CHANGE_ID.optional().describe(
-          "The source's open revision to remove the edge from; with no open revision of it, remove the edges planned under this change instead."
-        ),
-      },
-    },
-
-      ({ source_id, target_id, change, verbose }) => unlinkNodes({ source_id, target_id, change, verbose })
+    (args) => linkNodes(args)
   ),
 ];

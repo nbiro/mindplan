@@ -5,13 +5,13 @@
  */
 
 import {
-  PLANNED_EDGE_TYPES,
+  REVISION_EDGE_TYPES,
   type EdgeDelta,
   type MindPlanEdge,
   type MindPlanGraph,
   type MindPlanNode,
   type NextSlot,
-  type PlannedEdgeType,
+  type RevisionEdgeType,
   type Revision,
 } from "../f-domain-model/types.js";
 
@@ -120,14 +120,14 @@ export function withRevision(node: MindPlanNode, change: string): MindPlanNode {
     opened_at: rev.opened_at,
     change: rev.change,
   };
-  for (const type of PLANNED_EDGE_TYPES) next[type] = applyDelta(node[type], rev.edges[type]);
+  for (const type of REVISION_EDGE_TYPES) next[type] = applyDelta(node[type], rev.edges[type]);
   next.implements = applyDelta(node.implements, rev.implements);
   if (rev.role) next.role = rev.role;
   if (rev.change_ref) next.change_ref = rev.change_ref;
   next.decisions = [...(node.decisions ?? []), ...(rev.decisions ?? [])];
   if (rev.attributed?.length) next.attributed = [...rev.attributed];
-  // The revision stores the parts it declares; its view carries live's record plus those.
-  if (rev.split_into?.length) next.split_into = [...new Set([...(node.split_into ?? []), ...rev.split_into])];
+  if (rev.why) next.why = rev.why;
+  if (rev.live_changed.length) next.live_changed = [...rev.live_changed];
   return { ...node, next, tests: applyDelta(node.tests, rev.tests) };
 }
 
@@ -136,56 +136,37 @@ function edgeKey(e: MindPlanEdge): string {
 }
 
 /**
- * The graph a revision of `change` is judged against: every node with a revision of `change`
- * replaced by `withRevision`, every other node live (other changes' revisions are invisible).
+ * The graph a slot of `change` is judged against (SPEC §4.5 While open): every node with a revision
+ * of `change` that is being built (`in-progress`), or listed in `include` (moved by the same call),
+ * replaced by `withRevision`; every other node live. A plan of the change is not applied, exactly as
+ * the check ignores it. Without `opts`, every revision of `change` is applied (reads that show a plan).
  * `edges` keeps every edge of the input except the outgoing planned-type edges of those nodes,
  * which are rebuilt from their `next` view the way the loader (`discoverEdges`) builds them from
  * live fields, then sorted the same way. The input is never mutated.
  */
-export function graphUnder(graph: MindPlanGraph, change: string): MindPlanGraph {
+export function graphUnder(
+  graph: MindPlanGraph,
+  change: string,
+  opts?: { buildingOnly: true; include?: Iterable<string> }
+): MindPlanGraph {
   const revised = new Set<string>();
+  const include = new Set(opts?.include ?? []);
   const nodes = graph.nodes.map((n) => {
-    if (!revisionFor(n, change)) return n;
+    const rev = revisionFor(n, change);
+    if (!rev) return n;
+    if (opts?.buildingOnly && rev.state !== "in-progress" && !include.has(n.id)) return n;
     revised.add(n.id);
     return withRevision(n, change);
   });
   if (revised.size === 0) return { ...graph, nodes, edges: [...graph.edges] };
-  const planned = new Set<string>(PLANNED_EDGE_TYPES);
+  const planned = new Set<string>(REVISION_EDGE_TYPES);
   const edges = graph.edges.filter((e) => !(revised.has(e.source) && planned.has(e.type)));
   for (const n of nodes) {
     if (!revised.has(n.id) || !n.next) continue;
-    for (const type of PLANNED_EDGE_TYPES) {
-      for (const target of n.next[type as PlannedEdgeType] ?? []) edges.push({ source: n.id, target, type });
+    for (const type of REVISION_EDGE_TYPES) {
+      for (const target of n.next[type as RevisionEdgeType] ?? []) edges.push({ source: n.id, target, type });
     }
   }
   edges.sort((a, b) => edgeKey(a).localeCompare(edgeKey(b)));
   return { ...graph, nodes, edges };
-}
-
-/**
- * Whether a marked part counts when `node`'s open revision ships, by the edge that keeps imports
- * legal: a Foundation depends_on its parts (it stays the composition root), an Interaction shares
- * a Capability with them (the behavior moved to sibling actions), an Interface exposes them.
- */
-export function splitPartLinked(graph: MindPlanGraph, node: MindPlanNode, partId: string): boolean {
-  const next = node.next;
-  if (!next) return false;
-  if (node.type === "Foundation") return (next.depends_on ?? []).includes(partId);
-  if (node.type === "Interface") return (next.exposes ?? []).includes(partId);
-  const part = graph.nodes.find((n) => n.id === partId);
-  // The revision's own Capabilities, as its ship will write them.
-  const capabilities = new Set(next.belongs_to ?? []);
-  return (part?.next?.belongs_to ?? part?.belongs_to ?? []).some((j) => capabilities.has(j));
-}
-
-/**
- * The parts a revision split out of its node (`node` is the view of that revision, `withRevision`):
- * the ids its next slot marks in `split_into` beyond the live list, kept only where the edge that
- * keeps imports legal is in place (`splitPartLinked`). The dry-run walk and the real ship
- * (`shipRevision`) both record exactly these. A split is declared, not guessed.
- */
-export function splitParts(graph: MindPlanGraph, node: MindPlanNode): string[] {
-  if (!node.next) return [];
-  const live = new Set(node.split_into ?? []);
-  return (node.next.split_into ?? []).filter((id) => !live.has(id) && splitPartLinked(graph, node, id)).sort();
 }

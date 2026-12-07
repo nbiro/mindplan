@@ -2,75 +2,53 @@
 id: f-orientation-ledger
 type: Foundation
 title: "Orientation ledger"
-description: "Infra — in-memory session record of which nodes were fetched with which rule texts, which project rules, node rule texts, and decisions reached the agent, and which hotspot warnings it got, plus the gates that Block a write while rule text that applies to it has not reached the agent."
+description: "Infra — per-session, per-root memory of which project rules version, which node rules text, and which Reopen refusals reached the agent; the facts the Rules, Orientation, and Reopen gates read."
 state: stable
-shipped_at: 2026-11-12T18:32:50.628Z
-revisions: 7
-churn: 5.812
-churn_behavior: 1.91
+shipped_at: 2026-12-07T15:43:55.193Z
 created_at: 2026-10-25T23:20:45.972Z
-updated_at: 2026-11-12T18:32:50.628Z
+updated_at: 2026-12-07T15:43:55.193Z
 depends_on:
   - f-domain-model
   - f-graph-search
+  - f-source-index
 implements:
   - src/foundations/f-orientation-ledger/
-role: infra
 tests:
-  - src/foundations/f-test-harness/agent-guidance.test.mjs
-  - src/foundations/f-test-harness/batch-edits.test.mjs
-  - src/foundations/f-test-harness/lighter-calls.test.mjs
-  - src/foundations/f-test-harness/orient-gate.test.mjs
-  - src/foundations/f-test-harness/rules-version.test.mjs
+  - src/foundations/f-test-harness/revisions.test.mjs
+  - src/foundations/f-test-harness/version.test.mjs
   - src/foundations/f-test-harness/worktree-root.test.mjs
+role: infra
 ---
 
 # Orientation ledger
 
 ## Purpose
 
-Infra — the record of which nodes had their full context, rules included, reach the agent in this MCP session, and the gate built on it. Orientation now returns summary rows first, so without a gate an agent could write a node without ever seeing its rules; node rules are mandatory, so a write on a node waits until that node was fetched with the rules that apply to it now.
+Some writes are allowed only after the agent has been told something: the project rules, a node's own rules, or the advice in a `Blocked: Reopen` refusal. This Foundation is the session memory those gates read, so the write tools, the orientation replies, and `open_next` agree on what has reached the agent.
 
-## Shared Substrate Spec
+## Contract
 
-Package: `src/foundations/f-orientation-ledger/`
+What it provides to its dependents:
 
-- `ledger.ts` — in-memory, per process, keyed by the resolved graph root:
-  - `enableOrientationGate()` — called by the MCP runtime at start; turns both gates on unless `MINDPLAN_ORIENT_GATE=off`. Off by default, so the CLI (no session) is never gated; `orientationGateEnabled()` reports it
-  - `withProposedEdges(graph)` — the graph with each open revision's proposed `belongs_to` / `depends_on` added to its live edges; `reachingRules(graph, id)` — `resolveNodeRules` over it: what orientation shows and what the gate records, so a link into an open revision brings its rules before the revision ships, and orienting once covers writes to any of the node's revisions
-  - `reachingTags(graph, nodeId)` — the node's `reachingRules` entries (`f-graph-search`) as a map from rule source id to a tag of that source's rule text (the ledger's own hash of the text). Order and distance are not part of it, so an edge that only brings a source closer changes nothing
-  - `recordOriented(graph, ids)` — stores each existing id with its current reaching tags
-  - `orientationGap(graph, id)` — `unfetched` when the node was never recorded; `rules_changed` when a source that reaches it now carries rule text the agent was not given: text whose tag differs both from the tag the node was recorded with and from the tag of the text this session last received from that source in any reply. Both tags are the ledger's own hash of the rule text: `recordRulesSent` keeps it for each text a reply carried, beside the version string replies use for `unchanged`, so the gate never compares its tags with the `rulesVersion` strings of `f-plan-views` (a package the ledger does not depend on); else null (and null while the gate is off). So these pass: a source that no longer reaches the node, a source that moved, a new source whose current text the session already holds (an edge the agent added itself, whose reply carried the text; a Foundation it already oriented on through another node). When the gate passes on a set that differs from the record, the record is brought up to date. A source that only moved closer passes as well: when another session's edge brings a source this node knew as one line within distance 1, its full text arrives with the next orient on the node, not before the write
-  - `assertOriented(graph, ids, tool, opts?)` — one `Blocked: Orientation: <tool> acts on …` for every gap at once: a single gap keeps the one-node wording naming `orient_for_work({ node_id: "<id>" })`; several list each id with its reason (not oriented, rules changed) in one message, and name `orient_for_work({ change: "<change>" })` when `opts.change` is set (a walk over one change), else one `orient_for_work({ node_id })` per id; an id not in the graph is skipped so the handler reports that it does not exist
-  - `recordProjectRulesServed(version)` — stores the `rules_version` of the project rules (`mindplan/project.md`) that reached the agent in this session: through `get_project`, `get_rules`, `patch_project_rules`, or a reply that carried `project_rules`
-  - `projectRulesGap(version)` — `unserved` (nothing served yet), `changed` (the current version differs from the served one), or null (served and current, or the gate is off)
-  - `pushProjectRules(brief)` — takes `{ path, rules, rules_version }`; returns `{ project_rules: brief }` when there is a gap and records the version as served, else `{}`. Replies that orient spread it once they are complete (an orient that fails records nothing), so the rules reach an agent the moment they are missing or changed
-  - `assertProjectRulesServed(version, tool)` — `Blocked: Rules: <tool> acts before the project rules reached you in this session. Call get_project (or get_rules), with the same root when you passed one, read the rules, then retry.`, or after a change `Blocked: Rules: the project rules changed since they reached you. Call get_rules, read them, then retry.`; a no-op while the gate is off
-  - `resetOrientationLedger()` — forget every fetch and every served rules version (tests)
+- **Project rules delivered.** Records the version of the project rules that reached the session. Answers whether the current version has reached it: never delivered, delivered but changed since, or current.
+- **Project rules gate.** Refuses a write with `Blocked: Rules`, naming the refused tool and `get_project`, while the current project rules have not reached the session, and again after they change.
+- **Push on demand.** Given the current project brief (its location, its rules, and their version), returns the rules to attach to a reply when the session lacks them or holds an older version, and records them as delivered; otherwise returns nothing.
+- **Node rules delivered.** Records, per node, which rules text reached the session. Answers whether a write on a node may proceed: a node with no rules always may; a node with rules may only when the text that reached the session equals its current text; otherwise the answer says "never delivered" or "changed since". Only the node's own rules count: nothing is inherited from linked nodes.
+- **Reopen refusals.** Records that the session received `Blocked: Reopen` for a node under a change, and answers whether `force` is accepted for that node and change.
 
-The ledger stores tags and version strings only, never rule text. For the project rules, callers load the brief, compute its version (`rulesVersion`, `f-plan-views`), and pass it in; node rule text is tagged by the ledger itself.
+What it guarantees:
 
-Depends on: `f-graph-search`, `f-domain-model`.
-
-## Graph root per call
-
-The ledger is keyed by the resolved graph root and the node id, so orienting on a node in one worktree never unlocks writes to the same node id in another root.
-
-- **Sent text (0.23.0).** Per project root, the rule source versions whose text a reply carried (`recordRulesSent`, `sentRulesVersions`) and each decision's tag (decision, why, status, superseded_by) last sent (`unsentDecisions(entries, track)` returns the new ones and counts the rest). `tracksSentText(legacy)` is true while the gate is on and config `replies.legacy` is not set. `resetOrientationLedger` clears them
-- **Hotspot warnings.** `firstHotspotWarning(nodeId, change)` is true once per node per change per root, so the hotspot text is given once (`i-revise-node`, `i-orient-plan`)
+- Memory is per server process and per project root. Delivery in one checkout or worktree unlocks nothing in another.
+- It keeps versions and tags of rule text only, never the text itself.
+- The gates are off until the MCP server turns them on at start, and stay off when `MINDPLAN_ORIENT_GATE=off`. While off, every question passes: the rules count as current, every node may be written, and `force` is accepted. The CLI never turns them on, so it is never gated.
+- All memory can be cleared at once, for test fixtures.
 
 ## Acceptance Criteria
 
-- A node fetched with its current rules passes; an unfetched node is Blocked with the fixing call
-- A node whose own or inherited rule text changed since it was fetched is Blocked (`rules_changed`), and so is a node that a new edge brings a rule source to whose text this session never received
-- A node that gains a rule source whose current text the session already received (through an orient on another node, or the reply of the link that added it) passes, and so do the dependents of the node that was linked; no orient call is needed
-- An edge that only changes the distance or order of the sources reaching a node, and an unlink that drops one, never Block the next write on it
-- A write in a fresh session before `get_project` or `get_rules` is `Blocked: Rules` naming `get_project`; after either call it passes; after `patch_project_rules` from another session the next write is `Blocked: Rules` naming `get_rules`, unless a reply carried `project_rules` first
-- `pushProjectRules` returns the brief once per gap and `{}` while the served version is current
-- The gates are off in the CLI and with `MINDPLAN_ORIENT_GATE=off`
-- A write over three unoriented nodes is Blocked once, naming all three; over one change it names `orient_for_work({ change })`
-- Verified via `npm test` (`orient-gate.test.mjs`, `rules-version.test.mjs`)
-
-## Attachments
-
-_None._
+- In a session where the project rules were never delivered, the project rules check reports them as never delivered; once their version is recorded it passes; after the rules text changes it reports them as changed.
+- Pushing the project rules returns them once and records them; a second push at the same version returns nothing.
+- A node with no rules may be written without any orientation.
+- A node with rules may not be written until its current rules text is recorded for the session, and may not be written again after its rules change.
+- Delivery recorded under one project root does not satisfy a check under another root.
+- `force` for a node and change is accepted only after a refusal for that same node and change was recorded, unless the gates are off.
+- With `MINDPLAN_ORIENT_GATE=off`, or before the gates are turned on, every check passes.

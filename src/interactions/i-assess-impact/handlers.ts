@@ -1,13 +1,12 @@
 /**
- * Assess a change's impact — owned by i-assess-impact: get_blast_radius for a node or a whole
- * change (members, planned edges, additivity).
+ * Assess a change's impact — owned by i-assess-impact: get_blast_radius (SPEC §9.3) for a node or a
+ * whole change (its members, the nodes it adds, and the shipped nodes it revises).
  */
 
-import { type MindPlanGraph } from "../../foundations/f-domain-model/types.js";
+import { type MindPlanGraph, type MindPlanNode } from "../../foundations/f-domain-model/types.js";
 import { loadGraph } from "../../foundations/f-territory-store/store.js";
-import { changeAdditivity } from "../../foundations/f-compiler-rules/open-closed.js";
-import { blocked, findNode, revisionGraph } from "../../foundations/f-compiler-rules/rules.js";
-import { changeMembership, plannedEdges } from "../../foundations/f-compiler-rules/planned.js";
+import { blocked, findNode, isRevisionOf, liveGraph } from "../../foundations/f-compiler-rules/rules.js";
+import { graphUnder } from "../../foundations/f-revision-model/index.js";
 import { nodeDecisions } from "../../foundations/f-graph-search/decisions.js";
 import {
   BlastRadiusDecision,
@@ -19,7 +18,7 @@ import {
   type BlastDetail,
 } from "../../foundations/f-plan-views/views.js";
 
-/** get_blast_radius: the summary by default, every row with `detail: "full"` (paged by the reply budget). */
+/** get_blast_radius: the summary by default, every row with `detail: "full"`. */
 export function getBlastRadius(args: {
   node_id?: string;
   change?: string;
@@ -47,42 +46,52 @@ function blastRadiusOn(args: {
     include_dependent_decisions: args.include_dependent_decisions,
   };
   if (args.node_id === undefined) {
-    return { graph: revisionGraph(graph, args.change!), payload: buildChangeBlastRadiusPayload(graph, args.change!, opts) };
+    return { graph: changeGraph(graph, args.change!), payload: buildChangeBlastRadiusPayload(graph, args.change!, opts) };
   }
   const live = findNode(graph, args.node_id);
   if (args.change === undefined) return { graph, payload: buildBlastRadiusPayload(graph, live, opts) };
   // That node's revision of the change, judged on the graph the change would ship into.
   const change = namedRevisionChange(live, args.change);
-  const under = revisionGraph(graph, change);
+  const under = changeGraph(graph, change);
   return { graph: under, payload: { ...buildBlastRadiusPayload(under, findNode(under, live.id), opts), change } };
 }
 
+/** Live with every revision of `change` applied, plans included: a read shows what the change will be. */
+function changeGraph(graph: MindPlanGraph, change: string): MindPlanGraph {
+  return graphUnder(liveGraph(graph), change);
+}
+
+/** A node's direct dependents: active nodes with a depends_on, exposes, or mounts edge to it. */
+function directDependents(graph: MindPlanGraph, id: string): number {
+  const sources = new Set(
+    graph.edges.filter((e) => e.target === id && (e.type === "depends_on" || e.type === "exposes" || e.type === "mounts")).map((e) => e.source)
+  );
+  return [...sources].filter((s) => {
+    const n = graph.nodes.find((x) => x.id === s);
+    return n && n.state !== "cancelled" && n.state !== "deprecated";
+  }).length;
+}
+
 /**
- * Blast radius of a whole change: the radii of its members (each node's revision of it and the
- * shipped nodes with planned edges under it) merged, judged on `revisionGraph(graph, change)` so
- * other changes' revisions stay invisible. `affected` keeps each node's smallest distance and
- * leaves out the members themselves; files group by owner.
+ * Blast radius of a whole change: the radii of its members (each shipped node's revision of it and
+ * each unshipped node carrying it) merged on the graph with the change applied. `affected` keeps each
+ * node's smallest distance and leaves out the members; files group by owner. `new_nodes` are the
+ * members that have not shipped; `revised` the shipped ones, with their direct dependents.
  */
 export function buildChangeBlastRadiusPayload(
   graph: MindPlanGraph,
   change: string,
   opts: { include_retired?: boolean; include_dependent_decisions?: boolean } = {}
 ): Record<string, unknown> {
-  graph = revisionGraph(graph, change);
-  // A shipped node with planned wiring under the change is a member too: its contract will change.
-  const { revisions, planned } = changeMembership(graph, change);
-  const plannedIds = new Set(planned.map((n) => n.id));
-  const members = [...revisions, ...planned];
+  graph = changeGraph(graph, change);
+  const members: MindPlanNode[] = graph.nodes.filter((n) => isRevisionOf(n, change));
   if (members.length === 0) {
-    throw blocked(
-      `change "${change}" has no members. Set it with open_next, create_node, or patch_node_territory (change).`
-    );
+    throw blocked(`change "${change}" has no members: no open revision of it and no unshipped node carrying it.`);
   }
   const memberIds = new Set(members.map((m) => m.id));
   const affected = new Map<string, { id: string; type: string; state: string; distance: number }>();
   const capabilities = new Set<string>();
   const files = new Map<string, { owner_id: string; owner_type: string; via: Set<string>; files: Set<string> }>();
-  const rulesReach = new Map<string, unknown>();
   const decisions = new Map<string, BlastRadiusDecision>();
   const dependentHolders = new Map<string, { count: number; distance: number }>();
   const tests = new Set<string>();
@@ -109,7 +118,6 @@ export function buildChangeBlastRadiusPayload(
       for (const f of group.files) merged.files.add(f);
     }
     for (const t of one.tests as string[]) tests.add(t);
-    rulesReach.set(member.id, one.rules_impact);
     // Each holder that is not a member counts once, at its smallest distance from any member.
     const distances = new Map(
       (one.affected as { id: string; distance: number }[]).map((row) => [row.id, row.distance])
@@ -134,16 +142,14 @@ export function buildChangeBlastRadiusPayload(
   }
   return {
     change,
-    additivity: changeAdditivity(graph, change, { revisions, planned }),
     members: members.map((m) => ({
       id: m.id,
       type: m.type,
-      kind: plannedIds.has(m.id) ? "planned" : "revision",
-      ...(plannedIds.has(m.id) ? {} : { change }),
       state: m.state,
-      next_state: m.next?.state ?? null,
+      ...(m.next ? { revision_state: m.next.state } : {}),
     })),
-    planned_edges: plannedEdges(graph, change).map(({ source, type, target }) => ({ source, type, target })),
+    new_nodes: members.filter((m) => !m.shipped_at).map((m) => m.id),
+    revised: members.filter((m) => m.shipped_at).map((m) => ({ id: m.id, dependents: directDependents(graph, m.id) })),
     affected: [...affected.values()].sort(
       (a, b) => a.distance - b.distance || a.id.localeCompare(b.id)
     ),
@@ -157,7 +163,6 @@ export function buildChangeBlastRadiusPayload(
       }))
       .sort((a, b) => a.owner_id.localeCompare(b.owner_id)),
     tests: [...tests].sort((a, b) => a.localeCompare(b)),
-    rules_impact: Object.fromEntries(rulesReach),
     decisions: [...decisions.values()].sort(
       (a, b) => a.distance - b.distance || a.node_id.localeCompare(b.node_id)
     ),

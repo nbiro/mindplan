@@ -5,8 +5,6 @@ title: "Publish to npm"
 description: "Reusable publish script for mindplan-mcp: first claim, dry-run/test/publish/verify, and consumer install docs. Same script later runs in CI on every merge to main that bumps the version."
 state: stable
 shipped_at: 2026-10-25T20:14:46.359Z
-revisions: 1
-churn: 1
 created_at: 2026-07-15T18:51:52.964Z
 updated_at: 2026-10-31T20:13:18.925Z
 belongs_to:
@@ -73,7 +71,7 @@ Out of scope for this node:
 - Live npm Trusted Publishing UI binding
 - Automated changelog generation
 
-## Execution Logic
+## Behavior
 
 Package: `src/interactions/i-npm-publish/`. Depends on: `f-mcp-runtime`, `f-npm-registry`. Belongs to: `j-npm-publish`, `j-agent-onboarding`.
 
@@ -111,6 +109,3 @@ Package: `src/interactions/i-npm-publish/`. Depends on: `f-mcp-runtime`, `f-npm-
 - **`0.1.0` already published by us:** bump patch/minor and publish; update docs.
 - **Broken publish after install check:** ship a patch via the same script; never leave README advertising a broken path.
 
-## Attachments
-
-Optional: dry-run logs under `attachments/`.

@@ -32,28 +32,23 @@ import type {
   MindPlanEdge,
   MindPlanGraph,
   MindPlanNode,
-  PlannedEdge,
-  PlannedEdgeType,
   NodeType,
-  RevisionReason,
 } from "../f-domain-model/types.js";
 import {
   BUG_SEVERITIES,
   CHANGE_ID_PATTERN,
-  churnFieldsAfterShip,
   DECISION_ID_PATTERN,
   GRAPH_VERSION,
   isFoundationRole,
   isInactiveNode,
-  isMirrorState,
   isPipelineNodeType,
-  MIRROR_STATE,
   NODE_TYPES,
-  PLANNED_EDGE_TYPES,
+  REVISION_EDGE_TYPES,
+  type RevisionEdgeType,
 } from "../f-domain-model/types.js";
 import { decisionsSectionRange, detectEol, fencedLines, levelTwoHeadings, rulesSectionRange } from "../f-revision-model/index.js";
-import { claimListKeeps, namesPath, normalizeClaimList } from "../f-source-index/claims.js";
-import { hotspotSettings, loadProjectConfig } from "../f-source-index/config.js";
+import { normalizeClaimList } from "../f-source-index/claims.js";
+import { loadProjectConfig } from "../f-source-index/config.js";
 import { graphCacheFor, type FolderRef } from "../f-graph-cache/cache.js";
 import {
   resolveProjectRoot,
@@ -64,13 +59,14 @@ import {
 import { RM_MAX_RETRIES, notePlanWrite, readFileRetry, unlinkRetry, writeFileRetry } from "../f-source-index/io.js";
 import { packageVersion } from "./version.js";
 import { decisionsDir, readDecisionFiles } from "./decisions-store.js";
-import { readRevisions, syncNextView } from "./revisions.js";
+import { liveSideOf, markStaleOnRead, readRevisions, syncNextView } from "./revisions.js";
 
 export {
   CONFIG_FILENAME,
   loadProjectConfig,
   projectConfigPath,
   projectConfigRelativePath,
+  validateConfig,
   writeProjectConfig,
   type MindPlanProjectConfig,
   type WriteProjectConfigResult,
@@ -173,8 +169,8 @@ export function removeNode(node: MindPlanNode): string[] {
   if (node.type !== "Foundation" && node.type !== "Interaction" && node.type !== "Interface") {
     throw new Error(`Blocked: "${node.id}" is a ${node.type}; only a never-shipped Foundation, Interaction, or Interface is removed.`);
   }
-  if (node.shipped_at || (node.revisions ?? 0) > 0) {
-    throw new Error(`Blocked: "${node.id}" has shipped${node.shipped_at ? "" : " before"}; a node that shipped keeps its folder and history.`);
+  if (node.shipped_at) {
+    throw new Error(`Blocked: "${node.id}" has shipped; a node that shipped keeps its folder and history.`);
   }
   const dir = entityDir(node);
   const removed: string[] = [];
@@ -428,7 +424,7 @@ function readNextFileState(node: Pick<MindPlanNode, "id" | "type">): string | nu
  */
 export function isLegacyMirror(node: Pick<MindPlanNode, "id" | "type">): boolean {
   const state = readNextFileState(node);
-  return state !== null && isMirrorState(state);
+  return state === "mirror";
 }
 
 /** Delete the next file and next-attachments/ (a leftover mirror twin's: retire, force_unship, open_next, upgrade). */
@@ -512,30 +508,25 @@ export type ParsedFrontmatter = {
   scalars: Record<string, string>;
   arrays: Record<EdgeField, string[]>;
   implements: string[];
-  /** Claim entries a shipped node added in place, still awaiting a body mention. */
-  added_claims: string[];
   /** Test files that verify the node (slot-independent). */
   tests: string[];
   /** Search aliases (slot-independent); stored JSON-quoted, decoded here. */
   aliases: string[];
-  /** Planned edges (live file of a shipped node), one `<change> <type> <target>` item each. */
-  planned: PlannedEdge[];
+  /** Planned edges of a graph before migration level 5, one `<change> <type> <target>` item each. */
+  planned: LegacyPlannedEdge[];
   /** Files the slot's revision adds in another node's claimed folder. */
   attributed: string[];
-  /** The parts a shipped node split into (live file). */
-  split_into: string[];
 };
 
+/** A `planned:` item of a graph before migration level 5 (the level-5 migration converts it). */
+export type LegacyPlannedEdge = { change: string; type: RevisionEdgeType; target: string };
+
 /** One `planned:` item: `<change> <edge_type> <target>`; null when it does not parse. */
-function parsePlannedItem(item: string): PlannedEdge | null {
+function parsePlannedItem(item: string): LegacyPlannedEdge | null {
   const [change, type, target, ...rest] = item.trim().split(/\s+/);
   if (rest.length > 0 || !change || !target) return null;
-  if (!(PLANNED_EDGE_TYPES as readonly string[]).includes(type)) return null;
-  return { change, type: type as PlannedEdgeType, target };
-}
-
-function formatPlannedItem(e: PlannedEdge): string {
-  return `${e.change} ${e.type} ${e.target}`;
+  if (!(REVISION_EDGE_TYPES as readonly string[]).includes(type)) return null;
+  return { change, type: type as RevisionEdgeType, target };
 }
 
 /** The raw block-list items of one named list in frontmatter lines (inline lists are not used for these). */
@@ -618,12 +609,10 @@ export function parseFrontmatter(raw: string): ParsedFrontmatter | null {
     scalars,
     arrays,
     implements: list("implements"),
-    added_claims: list("added_claims"),
     tests: list("tests"),
     aliases: list("aliases").map(unquote),
-    planned: list("planned").map(parsePlannedItem).filter((e): e is PlannedEdge => e !== null),
+    planned: list("planned").map(parsePlannedItem).filter((e): e is LegacyPlannedEdge => e !== null),
     attributed: list("attributed"),
-    split_into: list("split_into"),
   };
 }
 
@@ -688,19 +677,6 @@ function formatNamedListLines(field: NamedListField, entries: string[]): string 
   return [`${field}:`, ...entries.map((e) => `  - ${item(e)}`)].join("\n");
 }
 
-/**
- * The in-place claim markers still awaiting review: deduped and sorted, keeping only entries the
- * claim list still holds (verbatim, or a file under a non-glob directory entry) and the body
- * (owned sections excluded) does not yet name verbatim.
- */
-function pendingAddedClaims(entries: string[], claims: string[], body: string): string[] {
-  const text = withoutOwnedSections(body);
-  const kept = new Set<string>();
-  for (const e of entries) {
-    if (claimListKeeps(claims, e) && !namesPath(text, e)) kept.add(e);
-  }
-  return [...kept].sort((a, b) => a.localeCompare(b));
-}
 
 /** Rewrites one named list in a `---` fenced frontmatter block (removed when empty). */
 function replaceNamedListInFence(
@@ -721,18 +697,7 @@ function stripEdgeFieldLines(inner: string): string {
   return stripListFieldLines(inner);
 }
 
-/** A non-negative number scalar (`churn`); undefined when absent or malformed. */
-function nonNegativeNumber(value: string | undefined): number | undefined {
-  if (value === undefined || !/^\d+(\.\d+)?$/.test(value.trim())) return undefined;
-  return Number(value.trim());
-}
 
-/** A positive integer scalar (`revisions`, `split_at`); undefined when absent or malformed. */
-function positiveInt(value: string | undefined): number | undefined {
-  if (value === undefined || !/^\d+$/.test(value.trim())) return undefined;
-  const n = Number(value.trim());
-  return n >= 1 ? n : undefined;
-}
 
 function parseNodeFromFrontmatter(
   folderId: string,
@@ -787,18 +752,6 @@ function parseNodeFromFrontmatter(
   const ownDecisions = parseDecisions(splitNodeDecisions(raw).section);
   if (ownDecisions.length > 0) node.decisions = ownDecisions;
   if (fm.shipped_at) node.shipped_at = fm.shipped_at;
-  const revisions = positiveInt(fm.revisions);
-  if (revisions !== undefined) node.revisions = revisions;
-  const splitAt = positiveInt(fm.split_at);
-  if (splitAt !== undefined) node.split_at = splitAt;
-  if (parsed.split_into.length > 0) node.split_into = [...parsed.split_into];
-  const churn = nonNegativeNumber(fm.churn);
-  if (churn !== undefined) node.churn = churn;
-  const churnBehavior = nonNegativeNumber(fm.churn_behavior);
-  if (churnBehavior !== undefined) node.churn_behavior = churnBehavior;
-  const churnWiring = nonNegativeNumber(fm.churn_wiring);
-  if (churnWiring !== undefined) node.churn_wiring = churnWiring;
-  if (fm.churn_at) node.churn_at = fm.churn_at;
   if (fm.change) node.change = fm.change;
   if (fm.change_ref) node.change_ref = fm.change_ref;
   if (fm.severity && (BUG_SEVERITIES as readonly string[]).includes(fm.severity)) {
@@ -811,10 +764,8 @@ function parseNodeFromFrontmatter(
   if (parsed.arrays.mounts.length > 0) node.mounts = [...parsed.arrays.mounts];
   if (parsed.arrays.affects.length > 0) node.affects = [...parsed.arrays.affects];
   if (parsed.implements.length > 0) node.implements = [...parsed.implements];
-  if (parsed.added_claims.length > 0) node.added_claims = [...parsed.added_claims];
   if (parsed.tests.length > 0) node.tests = [...parsed.tests];
   if (parsed.aliases.length > 0) node.aliases = [...parsed.aliases];
-  if (parsed.planned.length > 0) node.planned = parsed.planned.map((e) => ({ ...e }));
   if (parsed.attributed.length > 0) node.attributed = [...parsed.attributed];
   if (fm.role) {
     if (!isFoundationRole(fm.role)) {
@@ -908,6 +859,9 @@ function parseNodeFolder(folder: NodeFolder): MindPlanNode | null {
         `Blocked: revisions/ is only allowed for Foundations, Interactions, and Interfaces (found on ${folder.type} "${folder.id}").`
       );
     }
+    // A revision whose live node moved outside the server (a merge) reads as stale (SPEC §4.5).
+    const live = liveSideOf(node, splitContext(readFileRetry(currentFile))?.body ?? "");
+    for (const r of revisions) markStaleOnRead(r.revision, live);
     node.open_revisions = revisions.map((r) => r.revision);
     syncNextView(node);
   }
@@ -1083,9 +1037,9 @@ export function writeMarkdown(
   const file = markdownPath(node, slot);
   if (slot === "next" && fs.existsSync(file)) {
     const state = readNextFileState(node);
-    if (state && isMirrorState(state)) {
+    if (state === "mirror") {
       throw new Error(
-        `Blocked: "${node.id}" has a leftover ${MIRROR_STATE} next file, not an open revision. ` +
+        `Blocked: "${node.id}" has a leftover mirror next file, not an open revision. ` +
           `Call upgrade_project to remove it, or call open_next first.`
       );
     }
@@ -1141,85 +1095,6 @@ export function patchFrontmatter(
   if (patched !== fence) {
     writeTerritoryFile(file, raw.replace(fence, () => patched));
   }
-}
-
-/**
- * Writes the live revision count and split record of a shipped node (first ship, init backfill).
- * `split_at` / `split_into` are left as they are when not passed; `split_into: []` clears both.
- * Returns whether the file changed.
- */
-export function writeRevisionFields(
-  node: MindPlanNode,
-  fields: {
-    revisions: number;
-    churn?: number;
-    churn_behavior?: number;
-    churn_wiring?: number;
-    churn_at?: string | null;
-    split_at?: number;
-    split_into?: string[];
-  }
-): boolean {
-  const { file, raw, fence } = requireMutableFrontmatter(node, "current");
-  const match = fence.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)$/);
-  if (!match) return false;
-  const nl = match[1].endsWith("\r\n") ? "\r\n" : "\n";
-  let inner = match[2].replace(/\r\n/g, "\n");
-  // Each scalar goes after the one before it in promotion's order: shipped_at, revisions, split_at.
-  const setScalar = (key: string, value: number, after: string) => {
-    const line = `${key}: ${value}`;
-    const re = new RegExp(`^${key}:.*$`, "m");
-    const anchor = new RegExp(`^(${after}:.*)$`, "m");
-    if (re.test(inner)) inner = inner.replace(re, line);
-    else if (anchor.test(inner)) inner = inner.replace(anchor, `$1\n${line}`);
-    else inner = `${inner}\n${line}`;
-  };
-  setScalar("revisions", fields.revisions, "shipped_at");
-  if (fields.churn !== undefined) setScalar("churn", fields.churn, "revisions");
-  // The per-reason parts of churn: written after churn, dropped at 0.
-  for (const key of ["churn_wiring", "churn_behavior"] as const) {
-    const value = fields[key];
-    if (value === undefined) continue;
-    if (value > 0) setScalar(key, value, "churn");
-    else inner = inner.replace(new RegExp(`^${key}:.*(\\n|$)`, "m"), "").replace(/\n$/, "");
-  }
-  // churn_at: the rate's reference time while the node is unshipped (force_unship); cleared at ship.
-  if (fields.churn_at === null) inner = inner.replace(/^churn_at:.*\n?/m, "").replace(/\n$/, "");
-  else if (fields.churn_at !== undefined) {
-    const line = `churn_at: ${fields.churn_at}`;
-    if (/^churn_at:.*$/m.test(inner)) inner = inner.replace(/^churn_at:.*$/m, line);
-    else if (/^churn:.*$/m.test(inner)) inner = inner.replace(/^(churn:.*)$/m, `$1\n${line}`);
-    else inner = `${inner}\n${line}`;
-  }
-  if (fields.split_at !== undefined) setScalar("split_at", fields.split_at, /^churn:/m.test(inner) ? "churn" : "revisions");
-  if (fields.split_into?.length === 0) inner = inner.replace(/^split_at:.*(\n|$)/m, "").replace(/\n$/, "");
-  if (fields.split_into !== undefined) {
-    inner = stripNamedListLines(inner, "split_into");
-    const lines = formatNamedListLines("split_into", fields.split_into);
-    if (lines) inner = `${inner}\n${lines}`;
-  }
-  const patched = `${match[1]}${inner.replace(/\n/g, nl)}${match[3]}`;
-  node.revisions = fields.revisions;
-  if (fields.churn !== undefined) node.churn = fields.churn;
-  for (const key of ["churn_behavior", "churn_wiring"] as const) {
-    const value = fields[key];
-    if (value === undefined) continue;
-    if (value > 0) node[key] = value;
-    else delete node[key];
-  }
-  if (fields.churn_at === null) delete node.churn_at;
-  else if (fields.churn_at !== undefined) node.churn_at = fields.churn_at;
-  if (fields.split_at !== undefined) node.split_at = fields.split_at;
-  if (fields.split_into !== undefined) {
-    if (fields.split_into.length > 0) node.split_into = [...fields.split_into];
-    else {
-      delete node.split_into;
-      delete node.split_at;
-    }
-  }
-  if (patched === fence) return false;
-  writeTerritoryFile(file, raw.replace(fence, () => patched));
-  return true;
 }
 
 /** Patches MCP-owned outgoing edge arrays in `<id>.mdx` or `<id>.next.mdx` frontmatter. */
@@ -1333,20 +1208,46 @@ export function removeEdgesFromFrontmatter(
   return { readinessReset: demoteReadySlot(node, node.next ? "next" : "current") };
 }
 
-/** Scaffolds an entity folder: `<id>.mdx` + empty attachments/ directory. */
+/**
+ * The `create_node` scaffold sections per type (SPEC §3.2), each with its placeholder text. The
+ * shape gate reads the placeholders as stubs (`SCAFFOLD_PLACEHOLDER_MARKERS`, f-compiler-rules).
+ */
+export const SCAFFOLD_SECTIONS: Record<NodeType, [heading: string, placeholder: string][]> = {
+  Capability: [["Overview", "_Say what the product does here, in domain language, and which behaviors belong inside it._"]],
+  Foundation: [
+    ["Purpose", "_Why the product needs this substrate: what would be duplicated or tangled without it._"],
+    ["Contract", "_What this Foundation provides to the nodes that depend on it, and what it guarantees. Describe behavior, not files or functions._"],
+    ["Acceptance Criteria", "_Checkable statements about what dependents can rely on._"],
+  ],
+  Interaction: [
+    ["Purpose", "_The goal this behavior serves for its actor._"],
+    ["Actor & Trigger", "_Who starts this behavior, and what starts it._"],
+    ["Inputs & Outputs", "_What the behavior takes in and what it gives back._"],
+    ["Behavior", "_What happens, in terms a stakeholder could check. No file names, functions, markup, or exact copy._"],
+    ["Acceptance Criteria", "_Observable outcomes that prove the behavior works._"],
+  ],
+  Interface: [
+    ["Purpose", "_Which actor enters the product here._"],
+    ["Kind", "_Page, CLI, MCP, Webhook, Cron, or Script._"],
+    ["Spec", "_How this entry point presents and routes the Interactions it exposes. It owns no behavior._"],
+    ["Acceptance Criteria", "_Observable outcomes for an actor using this entry point._"],
+  ],
+  Bug: [
+    ["Summary", "_One-line description of the defect._"],
+    ["Repro Steps", "_Step one_"],
+    ["Expected / Actual", "_What should happen, and what happens instead._"],
+    ["Fix Checklist", "- [ ] Root cause identified\n- [ ] Fix implemented\n- [ ] Regression test added"],
+  ],
+};
+
+/** Scaffolds an entity folder: `<id>.mdx` with the type's sections (SPEC §3.2). */
 export function scaffoldEntity(
   node: Pick<MindPlanNode, "id" | "type" | "state" | "created_at" | "updated_at" | "role">,
   meta: Pick<MindPlanNode, "title" | "description">
 ): void {
   // Validate project config before any FS writes so invalid config cannot leave a partial node.
   loadProjectConfig();
-
   ensureEntityDir(node);
-  const attachmentsKeep = path.join(attachmentsDir(node), ".gitkeep");
-  if (!fs.existsSync(attachmentsKeep)) {
-    writeFileRetry(attachmentsKeep, "");
-  }
-
   const frontmatterLines = [
     "---",
     `id: ${node.id}`,
@@ -1357,180 +1258,11 @@ export function scaffoldEntity(
     `created_at: ${node.created_at}`,
     `updated_at: ${node.updated_at}`,
   ];
-  if (node.type === "Foundation" && node.role) {
-    frontmatterLines.push(`role: ${node.role}`);
-  }
+  if (node.type === "Foundation" && node.role) frontmatterLines.push(`role: ${node.role}`);
   frontmatterLines.push("---");
-  const frontmatter = frontmatterLines.join("\n");
-
-  let body: string;
-  switch (node.type) {
-    case "Capability":
-      body = [
-        `# ${meta.title}`,
-        "",
-        meta.description,
-        "",
-        "## Overview",
-        "",
-        "_Say what the product does in this Capability and which use cases belong inside it. Capability titles alone should scream the product purpose — not the tech stack._",
-        "",
-        "## Linked Interactions",
-        "",
-        "_Interactions link here via `belongs_to` in their frontmatter. The Capability state is computed automatically from member Interactions._",
-        "",
-        "## Attachments",
-        "",
-        `_Place supporting files in \`attachments/\` alongside this file. Reference them with relative links, e.g. \`![diagram](attachments/diagram.png)\`._`,
-        "",
-        "{/* This file is MDX. MindPlan standard components (AtomicOp, AcceptanceCriteria, Attachment, StateBadge, DependsOn, BelongsTo) may be used here; see SPEC.md §6.4. */}",
-        "",
-      ].join("\n");
-      break;
-    case "Foundation":
-      body = [
-        `# ${meta.title}`,
-        "",
-        meta.description,
-        "",
-        "## Purpose",
-        "",
-        "_Name the purpose of this Foundation — what shared substrate it owns and why other nodes depend on it._",
-        "",
-        "## Shared Substrate Spec",
-        "",
-        "_Role belongs in frontmatter `role` / `description` at create time (assembler / infra / design-system / adapter). Document shared substrate here: schemas, adapters, design system, contracts. MUST NOT own stakeholder-recognizable Interaction behaviour — that belongs in Interactions. Declare owned files with `set_implementation_files` (not prescribed `src/foundations/<id>/`)._",
-        "",
-        "## Acceptance Criteria",
-        "",
-        "_Checkable outcomes for this Foundation._",
-        "",
-        "## Atomic Ops",
-        "",
-        ...defaultAtomicOps("Foundation"),
-        "",
-        "## Attachments",
-        "",
-        `_Schemas, OpenAPI exports, ER diagrams, design tokens, etc. go in \`attachments/\`._`,
-        "",
-        "{/* This file is MDX. MindPlan standard components (AtomicOp, AcceptanceCriteria, Attachment, StateBadge, DependsOn, BelongsTo) may be used here; see SPEC.md §6.4. */}",
-        "",
-      ].join("\n");
-      break;
-    case "Interaction":
-      body = [
-        `# ${meta.title}`,
-        "",
-        meta.description,
-        "",
-        "## Purpose",
-        "",
-        "_Self-contained unit of behavior initiated by an actor (user, system, scheduler, external service, CLI/MCP/API caller). Not a screen, button, or endpoint — Interfaces expose this Interaction._",
-        "",
-        "## Actor & Trigger",
-        "",
-        "_Who initiates this Interaction and how (user action, cron, webhook, MCP tool call, …)._",
-        "",
-        "## Inputs & Outputs",
-        "",
-        "_Inputs consumed and outputs produced. Shared application state belongs in Foundations — Interactions must not depend_on other Interactions._",
-        "",
-        "## PRD / Execution Logic",
-        "",
-        "_Describe the behavior step by step. Declare owned files with `set_implementation_files` (not prescribed `src/interactions/<id>/`). Before inventing shared UI, depend on a Foundation (e.g. design system)._",
-        "",
-        "## Acceptance Criteria",
-        "",
-        "_Checkable outcomes for this Interaction._",
-        "",
-        "## Atomic Ops",
-        "",
-        ...defaultAtomicOps("Interaction"),
-        "",
-        "## Attachments",
-        "",
-        `_Wireframes, screenshots, and spec PDFs go in \`attachments/\`._`,
-        "",
-        "{/* This file is MDX. MindPlan standard components (AtomicOp, AcceptanceCriteria, Attachment, StateBadge, DependsOn, BelongsTo) may be used here; see SPEC.md §6.4. */}",
-        "",
-      ].join("\n");
-      break;
-    case "Interface":
-      body = [
-        `# ${meta.title}`,
-        "",
-        meta.description,
-        "",
-        "## Purpose",
-        "",
-        "_Name the purpose of this Interface — which actor surface it is and which Interactions it mounts or wires._",
-        "",
-        "## Kind",
-        "",
-        "_How an actor enters or accesses Interactions: Page, Dialog, CLI command, MCP tool, REST endpoint, Webhook, Cron, Message queue consumer, …_",
-        "",
-        "## Exposed Interactions",
-        "",
-        "_List Interactions this Interface exposes (also link via `exposes` edges). An Interface must not contain core Interaction behavior._",
-        "",
-        "## Spec",
-        "",
-        "_Presentation/transport/exposure only. Declare owned files with `set_implementation_files` (not prescribed `src/interfaces/<id>/`). Connect to Foundations as needed via `depends_on`._",
-        "",
-        "## Acceptance Criteria",
-        "",
-        "_Checkable outcomes for this Interface._",
-        "",
-        "## Atomic Ops",
-        "",
-        ...defaultAtomicOps("Interface"),
-        "",
-        "## Attachments",
-        "",
-        `_Wireframes, OpenAPI snippets, CLI help dumps go in \`attachments/\`._`,
-        "",
-        "{/* This file is MDX. MindPlan standard components (AtomicOp, AcceptanceCriteria, Attachment, StateBadge, DependsOn, BelongsTo) may be used here; see SPEC.md §6.4. */}",
-        "",
-      ].join("\n");
-      break;
-    case "Bug":
-      body = [
-        `# ${meta.title}`,
-        "",
-        meta.description,
-        "",
-        "## Summary",
-        "",
-        "_One-line description of the defect._",
-        "",
-        "## Repro Steps",
-        "",
-        "1. _Step one_",
-        "2. _Step two_",
-        "",
-        "## Expected / Actual",
-        "",
-        "**Expected:** _What should happen_",
-        "",
-        "**Actual:** _What happens instead_",
-        "",
-        "## Fix Checklist",
-        "",
-        "- [ ] Root cause identified",
-        "- [ ] Fix implemented",
-        "- [ ] Regression test added",
-        "",
-        "## Attachments",
-        "",
-        `_Logs, screenshots, and HAR files go in \`attachments/\`._`,
-        "",
-        "{/* MDX: Affects, ReproSteps, Severity, ExpectedActual — see SPEC.md §6.4. */}",
-        "",
-      ].join("\n");
-      break;
-  }
-
-  writeMarkdown(node, `${frontmatter}\n\n${body}`, "current");
+  const lines = [`# ${meta.title}`, "", meta.description, ""];
+  for (const [heading, placeholder] of SCAFFOLD_SECTIONS[node.type]) lines.push(`## ${heading}`, "", placeholder, "");
+  writeMarkdown(node, `${frontmatterLines.join("\n")}\n\n${lines.join("\n")}`, "current");
 }
 
 /**
@@ -1827,9 +1559,6 @@ export function parseDecisions(section: string): DecisionRecord[] {
       case "date":
         if (value) current.date = value;
         break;
-      case "keep whole":
-        if (value.toLowerCase() === "true" || value.toLowerCase() === "yes") current.keep_whole = true;
-        break;
     }
   }
   if (current?.decision) out.push(current);
@@ -1855,7 +1584,6 @@ export function formatDecisionEntry(record: DecisionRecord): string {
   if (record.supersedes) lines.push(`- Supersedes: ${record.supersedes}`);
   if (record.change) lines.push(`- Change: ${record.change}`);
   if (record.date) lines.push(`- Date: ${record.date}`);
-  if (record.keep_whole) lines.push("- Keep whole: true");
   return lines.join("\n");
 }
 
@@ -1910,13 +1638,6 @@ export function nodeToRecord(node: MindPlanNode): Record<string, unknown> {
     updated_at: node.updated_at,
   };
   if (node.shipped_at) record.shipped_at = node.shipped_at;
-  if (node.revisions !== undefined) record.revisions = node.revisions;
-  if (node.split_at !== undefined) record.split_at = node.split_at;
-  if (node.split_into?.length) record.split_into = [...node.split_into];
-  if (node.churn !== undefined) record.churn = node.churn;
-  if (node.churn_behavior !== undefined) record.churn_behavior = node.churn_behavior;
-  if (node.churn_wiring !== undefined) record.churn_wiring = node.churn_wiring;
-  if (node.churn_at) record.churn_at = node.churn_at;
   if (node.severity) record.severity = node.severity;
   if (node.role) record.role = node.role;
   if (node.belongs_to?.length) record.belongs_to = [...node.belongs_to];
@@ -1926,10 +1647,8 @@ export function nodeToRecord(node: MindPlanNode): Record<string, unknown> {
   if (node.mounts?.length) record.mounts = [...node.mounts];
   if (node.affects?.length) record.affects = [...node.affects];
   if (node.implements?.length) record.implements = [...node.implements];
-  if (node.added_claims?.length) record.added_claims = [...node.added_claims];
   if (node.tests?.length) record.tests = [...node.tests];
   if (node.aliases?.length) record.aliases = [...node.aliases];
-  if (node.planned?.length) record.planned = node.planned.map((e) => ({ ...e }));
   if (node.attributed?.length) record.attributed = [...node.attributed];
   if (node.change) record.change = node.change;
   if (node.change_ref) record.change_ref = node.change_ref;
@@ -1950,6 +1669,8 @@ export function nodeToRecord(node: MindPlanNode): Record<string, unknown> {
       ...(node.next.role ? { role: node.next.role } : {}),
       ...(node.next.change ? { change: node.next.change } : {}),
       ...(node.next.change_ref ? { change_ref: node.next.change_ref } : {}),
+      ...(node.next.why ? { why: node.next.why } : {}),
+      ...(node.next.live_changed?.length ? { live_changed: [...node.next.live_changed] } : {}),
     };
   }
   return record;
@@ -2054,17 +1775,8 @@ function atomicOpsHeadings(type: NodeType): string[] {
 }
 
 /** The scaffold's default checklist lines for a pipeline node (empty for a Capability or a Bug). */
-export function defaultAtomicOps(type: NodeType): string[] {
-  switch (type) {
-    case "Foundation":
-      return ["- [ ] Spec written {#spec}", "- [ ] Implementation complete {#impl}", "- [ ] Verified in target environment {#verify}"];
-    case "Interaction":
-      return ["- [ ] Requirements defined {#spec}", "- [ ] Implementation complete {#impl}", "- [ ] Tests passing {#verify}"];
-    case "Interface":
-      return ["- [ ] Spec written {#spec}", "- [ ] Implementation complete {#impl}", "- [ ] Verified against exposed Interactions {#verify}"];
-    default:
-      return [];
-  }
+export function defaultAtomicOps(_type: NodeType): string[] {
+  return [];
 }
 
 /** Line ranges `[start, end)` of every Atomic Ops section in `lines`, in order. */
@@ -2321,7 +2033,7 @@ export function patchNodeTerritory(
     if (hasNodeRulesHeading(input.body)) {
       throw new Error(
         `Blocked: body contains a "${NODE_RULES_HEADING}" heading. ` +
-          `Node rules are written only by patch_node_rules; remove the section from the body.`
+          `Node rules are written only by patch_node_territory({ rules }); remove the section from the body.`
       );
     }
     if (hasNodeDecisionsHeading(input.body)) {
@@ -2340,12 +2052,12 @@ export function patchNodeTerritory(
   if (input.section !== undefined) {
     if (normalizeHeadingName(input.section.heading).toLowerCase() === "rules") {
       throw new Error(
-        `Blocked: "${NODE_RULES_HEADING}" is written only by patch_node_rules; it cannot be patched as a section.`
+        `Blocked: "${NODE_RULES_HEADING}" is written only by patch_node_territory({ rules }); it cannot be patched as a section.`
       );
     }
     if (hasNodeRulesHeading(input.section.text)) {
       throw new Error(
-        `Blocked: section text contains a "${NODE_RULES_HEADING}" heading. Node rules are written only by patch_node_rules.`
+        `Blocked: section text contains a "${NODE_RULES_HEADING}" heading. Node rules are written only by patch_node_territory({ rules }).`
       );
     }
     if (normalizeHeadingName(input.section.heading).toLowerCase() === "decisions") {
@@ -2366,7 +2078,7 @@ export function patchNodeTerritory(
     body = replaceEachInBody(body, input.replace, (text, what) => {
       if (hasNodeRulesHeading(text)) {
         throw new Error(
-          `Blocked: ${what} contains a "${NODE_RULES_HEADING}" heading. Node rules are written only by patch_node_rules.`
+          `Blocked: ${what} contains a "${NODE_RULES_HEADING}" heading. Node rules are written only by patch_node_territory({ rules }).`
         );
       }
       if (hasNodeDecisionsHeading(text)) {
@@ -2409,16 +2121,6 @@ export function patchNodeTerritory(
   const target = slot === "next" && node.next ? node.next : node;
   if (input.role !== undefined) target.role = input.role;
   if (input.change !== undefined || input.change_ref !== undefined) assignChange(target, input);
-
-  // An in-place claim marker clears once the live body names its path verbatim.
-  if (slot === "current" && node.added_claims?.length) {
-    const pending = pendingAddedClaims(node.added_claims, node.implements ?? [], body);
-    if (pending.length !== node.added_claims.length) {
-      frontmatter = replaceNamedListInFence(frontmatter, "added_claims", pending);
-      if (pending.length > 0) node.added_claims = pending;
-      else delete node.added_claims;
-    }
-  }
 
   writeMarkdown(
     node,
@@ -2527,33 +2229,15 @@ export function writeChangeFrontmatter(
   assignChange(slot === "next" && node.next ? node.next : node, input);
 }
 
-/**
- * Remove the live `added_claims` review marker. Returns true when the file changed.
- */
-export function clearAddedClaims(node: MindPlanNode): boolean {
-  const { file, raw, fence } = requireMutableFrontmatter(node, "current");
-  const patched = replaceNamedListInFence(fence, "added_claims", []);
-  delete node.added_claims;
-  if (patched === fence) return false;
-  writeTerritoryFile(file, raw.replace(fence, () => patched));
-  return true;
-}
-
 /** What a ship writes over the live file: the shipping revision's scalars, lists, and body. */
 export type PromotedLive = {
   title: string;
   description: string;
   role?: FoundationRole;
-  edges: Partial<Record<PlannedEdgeType, string[]>>;
+  edges: Partial<Record<RevisionEdgeType, string[]>>;
   implements: string[];
   tests: string[];
   aliases: string[];
-  /** The shipping change: its planned edges are dropped from live. */
-  change?: string;
-  /** Why the shipping revision happened: only `behavior` and `wiring` (or none) count toward the rate. */
-  reason?: RevisionReason;
-  /** Parts this ship splits out of the node. */
-  splitInto?: string[];
   /** The new live body without its `## Rules` section (live's rules are joined back). */
   body: string;
   /** Line endings of the written file. */
@@ -2563,9 +2247,8 @@ export type PromotedLive = {
 };
 
 /**
- * Rewrites the live file of a shipping node from `p` with production state: bumps `revisions`
- * and `churn` (reset by a split), keeps live's rules and other changes' planned edges, strips the
- * Atomic Ops, drops `added_claims` and `attributed`, and updates `node` to match. Shared by
+ * Rewrites the live file of a shipping node from `p` with production state: keeps live's rules,
+ * strips the checklist, drops `attributed`, and updates `node` to match. Shared by
  * `promoteNextSlot` and `shipRevision`; attachments and the revision's files are the caller's.
  */
 export function writePromotedLive(
@@ -2583,28 +2266,6 @@ export function writePromotedLive(
   const implementsList = p.implements;
   const testsList = p.tests;
   const aliasesList = p.aliases;
-  const liveParsed = parseFrontmatter(readMarkdown(node, "current"));
-  const plannedKept = (liveParsed?.planned ?? []).filter((e) => e.change !== p.change);
-  // One more ship; a revision that split parts out of the node records where the split happened.
-  const revisions = (positiveInt(liveParsed?.scalars.revisions) ?? 1) + 1;
-  const splitInto = [...new Set([...(liveParsed?.split_into ?? []), ...(p.splitInto ?? [])])];
-  const splitAt = p.splitInto?.length ? revisions : positiveInt(liveParsed?.scalars.split_at);
-  // A split hands the reasons for change to the parts, so the root's recent rate starts over.
-  const rates = p.splitInto?.length
-    ? { churn: 0, churn_behavior: 0, churn_wiring: 0 }
-    : churnFieldsAfterShip(
-        {
-          churn: nonNegativeNumber(liveParsed?.scalars.churn),
-          churn_behavior: nonNegativeNumber(liveParsed?.scalars.churn_behavior),
-          churn_wiring: nonNegativeNumber(liveParsed?.scalars.churn_wiring),
-        },
-        liveParsed?.scalars.shipped_at,
-        shippedAt,
-        hotspotSettings(loadProjectConfig()).half_life_days,
-        p.reason
-      );
-  const churn = rates.churn;
-
   const frontmatterLines = [
     "---",
     `id: ${node.id}`,
@@ -2613,18 +2274,9 @@ export function writePromotedLive(
     `description: ${JSON.stringify(description)}`,
     `state: ${productionState}`,
     `shipped_at: ${shippedAt}`,
-    `revisions: ${revisions}`,
-    `churn: ${churn}`,
-    ...(rates.churn_behavior > 0 ? [`churn_behavior: ${rates.churn_behavior}`] : []),
-    ...(rates.churn_wiring > 0 ? [`churn_wiring: ${rates.churn_wiring}`] : []),
     `created_at: ${node.created_at}`,
     `updated_at: ${shippedAt}`,
   ];
-  if (splitAt !== undefined) frontmatterLines.push(`split_at: ${splitAt}`);
-  if (splitInto.length > 0) {
-    frontmatterLines.push("split_into:");
-    for (const id of splitInto) frontmatterLines.push(`  - ${id}`);
-  }
   if (belongs_to.length > 0) {
     frontmatterLines.push("belongs_to:");
     for (const id of belongs_to) frontmatterLines.push(`  - ${id}`);
@@ -2657,10 +2309,6 @@ export function writePromotedLive(
     frontmatterLines.push("aliases:");
     for (const a of aliasesList) frontmatterLines.push(`  - ${JSON.stringify(a)}`);
   }
-  if (plannedKept.length > 0) {
-    frontmatterLines.push("planned:");
-    for (const e of plannedKept) frontmatterLines.push(`  - ${formatPlannedItem(e)}`);
-  }
   if (role) {
     frontmatterLines.push(`role: ${role}`);
   }
@@ -2676,14 +2324,6 @@ export function writePromotedLive(
   node.state = productionState as MindPlanNode["state"];
   node.shipped_at = shippedAt;
   node.updated_at = shippedAt;
-  node.revisions = revisions;
-  node.churn = churn;
-  if (rates.churn_behavior > 0) node.churn_behavior = rates.churn_behavior;
-  else delete node.churn_behavior;
-  if (rates.churn_wiring > 0) node.churn_wiring = rates.churn_wiring;
-  else delete node.churn_wiring;
-  if (splitAt !== undefined) node.split_at = splitAt;
-  if (splitInto.length > 0) node.split_into = splitInto;
   if (belongs_to.length > 0) node.belongs_to = [...belongs_to];
   else delete node.belongs_to;
   if (depends_on.length > 0) node.depends_on = [...depends_on];
@@ -2702,29 +2342,7 @@ export function writePromotedLive(
   else delete node.aliases;
   if (role) node.role = role;
   else delete node.role;
-  if (plannedKept.length > 0) node.planned = plannedKept;
-  else delete node.planned;
   delete node.attributed;
-}
-
-/**
- * Replace the live `planned:` list of a node (removed when empty). Planned edges are wiring a
- * shipped node gains when their change opens it; they are not graph edges, so `updated_at`, state,
- * and readiness are untouched. Returns whether the file changed.
- */
-export function writePlannedEdges(node: MindPlanNode, entries: PlannedEdge[]): boolean {
-  const { file, raw, fence, inner } = requireMutableFrontmatter(node, "current");
-  // An item this release cannot read (a hand edit, a newer edge type) is kept, not dropped.
-  const unreadable = rawNamedListItems(inner, "planned").filter((item) => parsePlannedItem(item) === null);
-  const patched = replaceNamedListInFence(fence, "planned", [
-    ...entries.map(formatPlannedItem),
-    ...unreadable,
-  ]);
-  if (entries.length > 0) node.planned = entries.map((e) => ({ ...e }));
-  else delete node.planned;
-  if (patched === fence) return false;
-  writeTerritoryFile(file, raw.replace(fence, () => patched));
-  return true;
 }
 
 /**
@@ -2760,14 +2378,11 @@ export function clearAttributed(node: MindPlanNode): boolean {
  * Write (replace) the `implements` list on current or next frontmatter.
  * Updates the in-memory node accordingly. Used by set_implementation_files and init migration.
  * Only a changed list sends a `ready` slot back to `draft`; an identical list does not.
- * On the live slot, `addedInPlace` entries join the `added_claims` review marker, and markers no
- * longer claimed (or already named by the body) are dropped.
  */
 export function writeImplementsFrontmatter(
   node: MindPlanNode,
   files: string[],
-  slot: TerritorySlot = "current",
-  addedInPlace: string[] = []
+  slot: TerritorySlot = "current"
 ): FrontmatterWrite {
   const normalized = normalizeClaimList(files);
   const { file, raw, fence, inner: rawInner } = requireMutableFrontmatter(node, slot);
@@ -2783,17 +2398,9 @@ export function writeImplementsFrontmatter(
   inner = inner.replace(/^updated_at:.*$/m, `updated_at: ${now}`);
   const edgeLines = formatEdgeFieldLines(parsed.arrays);
   const implLines = formatImplementsLines(normalized);
-  let added: string[] = [];
-  if (slot === "current") {
-    added = pendingAddedClaims(
-      [...parsed.added_claims, ...addedInPlace],
-      normalized,
-      splitContext(raw)?.body ?? ""
-    );
-    inner = stripNamedListLines(inner, "added_claims");
-  }
-  const addedLines = formatNamedListLines("added_claims", added);
-  const extras = [edgeLines, implLines, addedLines].filter(Boolean).join("\n");
+  // A file written before migration level 5 may still carry `added_claims`: it goes on rewrite.
+  inner = stripNamedListLines(inner, "added_claims");
+  const extras = [edgeLines, implLines].filter(Boolean).join("\n");
   const rebuiltInner = extras ? `${inner}\n${extras}` : inner;
   const rebuilt = `---\n${rebuiltInner}\n---`;
   writeTerritoryFile(file, raw.replace(fence, () => rebuilt));
@@ -2807,8 +2414,6 @@ export function writeImplementsFrontmatter(
   } else {
     if (normalized.length > 0) node.implements = normalized;
     else delete node.implements;
-    if (added.length > 0) node.added_claims = added;
-    else delete node.added_claims;
     node.updated_at = now;
   }
   return { readinessReset: !unchanged && demoteReadySlot(node, slot) };
@@ -2891,23 +2496,6 @@ export function writeAliasesFrontmatter(
   if (normalized.length > 0) node.aliases = normalized;
   else delete node.aliases;
   return { paths, changed: paths.length > 0, aliases: normalized };
-}
-
-/**
- * Marks the parts an open revision splits out of its Foundation: the next file's `split_into`
- * becomes the live list plus `ids` (the live file is untouched until the revision ships, when the
- * promotion records `split_at`). Returns the paths written and the next list.
- */
-export function writeNextSplitInto(node: MindPlanNode, ids: string[]): { paths: string[]; split_into: string[] } {
-  if (!node.next) throw new Error(`Blocked: "${node.id}" has no open revision to mark a split on.`);
-  const list = [...new Set([...(node.split_into ?? []), ...ids.map((id) => id.trim()).filter(Boolean)])];
-  const { file, raw, fence } = requireMutableFrontmatter(node, "next");
-  const patched = replaceNamedListInFence(fence, "split_into", list);
-  if (list.length > 0) node.next.split_into = list;
-  else delete node.next.split_into;
-  if (patched === fence) return { paths: [], split_into: list };
-  writeTerritoryFile(file, raw.replace(fence, () => patched));
-  return { paths: [markdownRelativePath(node, "next")], split_into: list };
 }
 
 /**

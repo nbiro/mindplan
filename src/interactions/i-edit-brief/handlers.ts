@@ -1,9 +1,9 @@
 /**
- * Edit the project brief and config — owned by i-edit-brief: patch_project_description,
- * patch_project_rules, and patch_config.
+ * Edit the project brief and config — owned by i-edit-brief: `patch_project` (SPEC §9.4): the
+ * product description, the project rules (add, remove, or replace), and config settings.
  */
 
-import { loadProjectConfig, writeProjectConfig } from "../../foundations/f-territory-store/store.js";
+import { loadProjectConfig, validateConfig, writeProjectConfig, type MindPlanProjectConfig } from "../../foundations/f-territory-store/store.js";
 import { PROJECT_RELATIVE_PATH, loadProjectBrief, writeProjectBrief } from "../../foundations/f-territory-store/project.js";
 import { blocked } from "../../foundations/f-compiler-rules/rules.js";
 import { rulesVersion } from "../../foundations/f-plan-views/views.js";
@@ -59,10 +59,10 @@ export function patchProjectRules(args: {
 }): Record<string, unknown> {
   const { rules, add, remove } = args;
   if (rules === undefined && add === undefined && remove === undefined) {
-    throw blocked("patch_project_rules requires rules (replaces the whole text), or add / remove (change single rules).");
+    throw blocked("patch_project rules needs replace (the whole text), or add / remove (single rules).");
   }
   if (rules !== undefined && (add !== undefined || remove !== undefined)) {
-    throw blocked("patch_project_rules rules replaces the whole text; do not combine it with add or remove.");
+    throw blocked("patch_project rules.replace replaces the whole text; do not combine it with add or remove.");
   }
   let next = rules;
   const added: string[] = [];
@@ -72,14 +72,14 @@ export function patchProjectRules(args: {
     let entries = splitRules(loadProjectBrief().rules);
     for (const raw of remove ?? []) {
       const want = ruleKey([raw]);
-      if (want === "") throw blocked("patch_project_rules remove entries must not be empty.");
+      if (want === "") throw blocked("patch_project rules remove entries must not be empty.");
       const exact = entries.filter((e) => ruleKey(e) === want);
       const hits = exact.length > 0 ? exact : entries.filter((e) => ruleKey(e).includes(want));
       if (hits.length === 0) {
-        throw blocked(`patch_project_rules remove: no rule matches "${want}". Current rules: call get_rules.`);
+        throw blocked(`patch_project rules.remove: no rule matches "${want}". Current rules: call get_project.`);
       }
       if (hits.length > 1) {
-        throw blocked(`patch_project_rules remove: "${want}" matches ${hits.length} rules; pass the full rule text.`);
+        throw blocked(`patch_project rules remove: "${want}" matches ${hits.length} rules; pass the full rule text.`);
       }
       entries = entries.filter((e) => e !== hits[0]);
       removed.push(ruleKey(hits[0]));
@@ -87,7 +87,7 @@ export function patchProjectRules(args: {
     const have = new Set(entries.map(ruleKey));
     for (const raw of add ?? []) {
       const key = ruleKey([raw]);
-      if (key === "") throw blocked("patch_project_rules add entries must not be empty.");
+      if (key === "") throw blocked("patch_project rules add entries must not be empty.");
       if (have.has(key)) {
         skipped.push(key);
         continue;
@@ -100,7 +100,7 @@ export function patchProjectRules(args: {
   }
   const problems = ruleCheckProblems(next);
   if (problems.length > 0) {
-    throw blocked(`patch_project_rules: invalid check: line(s), nothing written. ${problems.join("; ")}.`);
+    throw blocked(`patch_project rules: invalid check: line(s), nothing written. ${problems.join("; ")}.`);
   }
   const result = writeProjectBrief({ rules: next });
   // The author holds the text it just wrote: count it as served, so its own next write is not Blocked: Rules.
@@ -116,64 +116,67 @@ export function patchProjectRules(args: {
   };
 }
 
-export function patchConfig(args: {
-  sources?: string[];
-  exclude?: string[];
-  decisions?: { blast_radius?: number; schema_files?: string[] };
-  hotspots?: { half_life_days?: number; outlier_ratio?: number; min_rate?: number };
-  fan_out?: { warn_at?: number };
-  fan_in?: { exempt_roles?: string[] };
-  search?: { enabled?: boolean; model?: string };
-  replies?: { budget_bytes?: number; legacy?: boolean };
-  tests?: { command?: string };
-  rule_checks?: { commands?: "off" | "local" | "always" };
-}): Record<string, unknown> {
-  if (
-    args.sources === undefined &&
-    args.exclude === undefined &&
-    args.decisions === undefined &&
-    args.hotspots === undefined &&
-    args.fan_out === undefined &&
-    args.fan_in === undefined &&
-    args.search === undefined &&
-    args.replies === undefined &&
-    args.tests === undefined &&
-    args.rule_checks === undefined
-  ) {
-    throw blocked("patch_config requires sources, exclude, decisions, hotspots, fan_out, fan_in, search, replies, tests, and/or rule_checks.");
-  }
+/** The merged config a patch asks for, validated (throws before anything is written). */
+function nextConfig(args: MindPlanProjectConfigPatch): MindPlanProjectConfig {
   const current = loadProjectConfig();
-  // A decision, hotspot, fan-out, search, or rule-check setting that is not passed keeps its stored value.
-  const merged = <T extends object>(stored: T | undefined, passedArgs: T | undefined): Partial<T> => ({
+  const merged = <T extends object>(stored: T | undefined, passed: T | undefined): Partial<T> => ({
     ...(stored ?? {}),
-    ...Object.fromEntries(Object.entries(passedArgs ?? {}).filter(([, v]) => v !== undefined)),
+    ...Object.fromEntries(Object.entries(passed ?? {}).filter(([, v]) => v !== undefined)),
   });
   const decisions = merged(current.decisions, args.decisions);
-  const hotspots = merged(current.hotspots, args.hotspots);
-  const fanOut = merged(current.fan_out, args.fan_out);
-  const fanIn = merged(current.fan_in, args.fan_in);
-  const search = merged(current.search, args.search);
-  const replies = merged(current.replies, args.replies);
-  const tests = merged(current.tests, args.tests);
+  const shape = merged(current.shape, args.shape);
   const ruleChecks = merged(current.rule_checks, args.rule_checks);
   const next = {
-    // Keys this tool does not take stay as stored.
-    ...current,
     sources: args.sources ?? current.sources,
     exclude: args.exclude ?? current.exclude,
+    ...((args.base ?? current.base)?.length ? { base: args.base ?? current.base } : {}),
     ...(Object.keys(decisions).length > 0 ? { decisions } : {}),
-    ...(Object.keys(hotspots).length > 0 ? { hotspots } : {}),
-    ...(Object.keys(fanOut).length > 0 ? { fan_out: fanOut } : {}),
-    ...(Object.keys(fanIn).length > 0 ? { fan_in: fanIn } : {}),
-    ...(Object.keys(search).length > 0 ? { search } : {}),
-    ...(Object.keys(replies).length > 0 ? { replies } : {}),
-    ...(Object.keys(tests).length > 0 ? { tests } : {}),
+    ...(Object.keys(shape).length > 0 ? { shape } : {}),
     ...(Object.keys(ruleChecks).length > 0 ? { rule_checks: ruleChecks } : {}),
   };
-  const written = writeProjectConfig(next, { force: true });
-  return {
-    path: written.path,
-    config: written.config,
-    changed_files: changedFiles([written.path]),
-  };
+  return validateConfig(next);
+}
+
+type MindPlanProjectConfigPatch = {
+  sources?: string[];
+  exclude?: string[];
+  base?: string[];
+  decisions?: { blast_radius?: number; schema_files?: string[] };
+  shape?: { body_budget?: number };
+  rule_checks?: { commands?: "off" | "local" | "always" };
+};
+
+/** patch_project (SPEC §9.4): description, rules, and config in one call. */
+export function patchProject(args: {
+  description?: string;
+  rules?: { add?: string[]; remove?: string[]; replace?: string };
+  config?: MindPlanProjectConfigPatch;
+}): Record<string, unknown> {
+  if (args.description === undefined && args.rules === undefined && args.config === undefined) {
+    throw blocked("patch_project needs description, rules, or config.");
+  }
+  const files: string[] = [];
+  const out: Record<string, unknown> = {};
+  // Validate everything before writing anything: a refused part leaves no partial write.
+  const config = args.config !== undefined ? nextConfig(args.config) : undefined;
+  if (args.rules !== undefined) {
+    const { add, remove, replace } = args.rules;
+    const r = patchProjectRules({ rules: replace, add, remove });
+    Object.assign(out, { path: r.path, rules_version: r.rules_version, count: r.count });
+    if (r.added) out.added = r.added;
+    if (r.removed) out.removed = r.removed;
+    if (r.skipped) out.skipped = r.skipped;
+    files.push(PROJECT_RELATIVE_PATH);
+  }
+  if (args.description !== undefined) {
+    const d = patchProjectDescription({ description: args.description });
+    out.path = d.path;
+    files.push(PROJECT_RELATIVE_PATH);
+  }
+  if (config) {
+    const written = writeProjectConfig(config, { force: true });
+    out.config = written.config;
+    files.push(written.path);
+  }
+  return { ...out, changed_files: changedFiles(files) };
 }
