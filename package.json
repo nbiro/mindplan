@@ -51,7 +51,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.10.9",
-    "mindplan-mcp": "0.29.1",
+    "mindplan-mcp": "0.29.2",
     "typescript": "^5.9.3"
   }
 }
