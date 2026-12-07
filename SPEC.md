@@ -430,7 +430,7 @@ Each Foundation, Interaction, and Interface keeps a **change log** beside its li
 | `touched` | a confirmation is recorded: the node's files changed, its behavior did not | the confirmation's note |
 
 - A confirmation is `patch_node_territory({ node_id | node_ids, confirm: { change, note } })` on shipped nodes. It covers the node for that whole change: later edits under the same change need no second one. Work that belongs to no planned change, such as a plain refactor, names one with a fresh slug (for example `refactor-split`).
-- One file per change, so two branches adding entries never collide. Writing an entry for a change that already has one replaces it, except that `revised` is never replaced by `touched`.
+- One file per change, so two branches adding entries never collide. Writing an entry for a change that already has one replaces it, except that `revised` and `linked` are never replaced by `touched`, and a `linked` entry that replaces a `touched` one keeps the confirmation's note after its own reason.
 - At most 10 entries are kept per node; writing an eleventh deletes the oldest by date.
 - The log is not part of the node record, is never hashed as a live change (§4.5), and starts empty.
 - It is shown where the decision to reopen is made: in the `Blocked: Reopen` message (§4.5).
@@ -967,7 +967,7 @@ Call it to write a node's text, tick its checklist, set its rules, or confirm th
 
 - **Where text goes.** A node that has not shipped: its live file. A shipped node with an open revision: that revision (`change` picks one). A shipped node with none: only a text fix (`reason: "text"`) is written, in place; any other text write is `Blocked:` and names `open_next`, because changed behavior needs a revision (§3.1). A write to live is a live change for the node's open revisions (§4.5).
 - A body, section, or replacement MUST NOT contain a `## Rules` heading.
-- **Output:** `{ node_id, state, revisions?, toggled?, readiness_reset?, reset?, changed_files }`.
+- **Output:** `{ node_id, state, revisions?, toggled?, readiness_reset?, reset?, missing_sections?, missing_sections_note?, changed_files }`. A `body` or `replace` write that leaves the slot without a section its type requires (§3.2) is written and returns the missing headings in `missing_sections`, with a note naming the transitions that need them. A section that is present but empty is not listed, and a text fix on a shipped node returns neither field.
 
 #### `link_nodes`
 
@@ -975,7 +975,7 @@ Call it to add or remove edges between existing nodes.
 
 - **Input:** `source_id`, `target_id`, `edge_type`, `remove` (boolean), `change`; or `edges: [{ source_id, target_id, edge_type, remove? }]` (up to 100, all or none, each checked against the graph the earlier ones leave).
 - **Where the edge goes.** A source that has not shipped: its live file. A shipped source with `change`: that change's revision as a delta, opened as a draft revision when the node has none (§4.5). A shipped source without `change`: its only open revision; with none open the call is `Blocked:` and names `change`, because an edge on a shipped node needs a revision (§3.1). `affects` is always live.
-- **Output:** `{ node_id, state, opened_revision?, reset?, changed_files }`.
+- **Output:** `{ node_id, state, opened_revision?, opened_revision_note?, reset?, changed_files }`. `opened_revision` lists each `<node>@<change>` revision the call opened; `opened_revision_note` comes with it and says such a revision takes edges only (§4.5), naming `confirm` for a change that kept the node's behavior and `open_next` for one that changes its text or claims.
 
 #### `set_implementation_files`
 

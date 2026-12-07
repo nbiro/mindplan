@@ -181,6 +181,11 @@ const splitDir = "mindplan/interactions/i-split";
   check("an edge on a shipped node without change is Blocked naming change", noChange.startsWith("Blocked:") && noChange.includes("change"), noChange);
   const linked = await s.call("link_nodes", { source_id: "i-split", target_id: "f-pay", edge_type: "depends_on", change: "pay" });
   check("link_nodes with change opens a draft revision", linked.opened_revision && JSON.stringify(linked).includes("pay"), JSON.stringify(linked));
+  check(
+    "the reply says the opened revision takes edges only and names confirm and open_next",
+    linked.opened_revision?.[0] === "i-split@pay" && /edges only/.test(linked.opened_revision_note) && /confirm/.test(linked.opened_revision_note) && /open_next/.test(linked.opened_revision_note),
+    JSON.stringify(linked)
+  );
   const revText = readFile(root, `${splitDir}/revisions/pay/i-split.mdx`);
   check("the edge is an add delta and the revision has no why", /^depends_on_add:\n {2}- f-pay$/m.test(revText) && !/^why:/m.test(revText), revText.slice(0, 500));
   check("live keeps its edges", !/f-pay/.test(readFile(root, splitLive)));
@@ -190,6 +195,7 @@ const splitDir = "mindplan/interactions/i-split";
   check("a claim write to it is Blocked: Reopen too", claim.startsWith("Blocked: Reopen"), claim);
   const more = await s.raw("link_nodes", { source_id: "i-split", target_id: "c-ordering", edge_type: "belongs_to", remove: true, change: "pay" });
   check("it still takes edge writes", !more.error, more.text);
+  check("a later edge into the same revision carries no opened note", !/opened_revision/.test(more.text), more.text);
   await s.call("link_nodes", { source_id: "i-split", target_id: "c-ordering", edge_type: "belongs_to", change: "pay" });
 
   // Ship it edges-only: the log entry is linked and lists the edge.
@@ -207,6 +213,12 @@ const splitDir = "mindplan/interactions/i-split";
   check("the retry records the why on the open revision", why.state === "draft" && /^why: "Card payments/m.test(readFile(root, `${splitDir}/revisions/pay/i-split.mdx`)), JSON.stringify(why));
   const now = await s.raw("patch_node_territory", { node_id: "i-split", change: "pay", section: "## Behavior", text: "The diner pays a share by card." });
   check("once it has a why it takes text writes", !now.error, now.text);
+  const thin = await s.call("patch_node_territory", { node_id: "i-split", change: "pay", body: "# Split the check\n\nA diner splits the bill.\n\n## Purpose\n\nPay by card.\n" });
+  check(
+    "a body write to a revision lists the sections the revision lacks",
+    JSON.stringify(thin.missing_sections) === '["## Actor & Trigger","## Behavior","## Acceptance Criteria"]' && thin.missing_sections_note.startsWith("An Interaction needs these sections"),
+    JSON.stringify(thin)
+  );
 }
 
 // --- confirmations, the log in the refusal, and the last 10 ---
@@ -286,6 +298,19 @@ const splitDir = "mindplan/interactions/i-split";
     !exists(root, "mindplan/foundations/f-db/revisions/keep-me") && !exists(root, "mindplan/foundations/f-cache"),
     JSON.stringify(whole)
   );
+}
+
+// --- a confirmation and a linked entry of one change keep each other ---
+{
+  await s.call("patch_node_territory", { node_id: "i-split", confirm: { change: "vault", note: "A later refactor under vault." } });
+  const kept = readFile(root, `${splitDir}/log/vault.md`);
+  check("a touched entry never replaces a linked one", kept.includes("- Kind: linked") && kept.includes("c-pay2"), kept);
+  await s.call("patch_node_territory", { node_id: "i-split", confirm: { change: "seat", note: "Moved a helper; behavior unchanged." } });
+  await s.call("create_node", { id: "c-seat", type: "Capability", title: "Seating", description: "Diners are seated." });
+  await s.call("link_nodes", { source_id: "i-split", target_id: "c-seat", edge_type: "belongs_to", change: "seat" });
+  await ship(s, "i-split", "seat");
+  const seat = readFile(root, `${splitDir}/log/seat.md`);
+  check("a linked entry written over a touched one keeps the confirmation's note", seat.includes("- Kind: linked") && seat.includes("c-seat") && seat.includes("Moved a helper"), seat);
 }
 
 await s.close();

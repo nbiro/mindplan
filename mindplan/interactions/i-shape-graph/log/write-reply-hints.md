@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The replies of these two tools gain a hint (missing required sections; a revision opened by linking takes edges only), which is their own behavior.
+- Date: 2026-12-07T22:12:11.660Z

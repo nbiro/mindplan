@@ -4,9 +4,9 @@ type: Foundation
 title: "Territory store"
 description: "Infra — the only reader and writer of node files under the planning tree: node records, bodies, rules, checklists, claims, tests, aliases, open revisions, decision files, the change log, the project brief, and the version stamp."
 state: stable
-shipped_at: 2026-12-07T15:43:55.336Z
+shipped_at: 2026-12-07T22:18:43.095Z
 created_at: 2026-07-15T18:51:15.019Z
-updated_at: 2026-12-07T15:43:55.336Z
+updated_at: 2026-12-07T22:18:43.095Z
 depends_on:
   - f-domain-model
   - f-graph-cache
@@ -42,7 +42,7 @@ What it provides to its dependents:
 - **Ship.** A first ship rewrites the live record with its shipped state and `shipped_at`, drops the checklist, attributed files, and change id. A revision's ship writes the revision over live (its text, live's lists with its deltas applied), moves its decision files beside live, deletes its folder, and resets the node's other revisions; it reports whether the revision changed only edges. A stale revision does not ship. If any write fails, every file is put back.
 - **Removal.** Deletes the folder of a node that never shipped; refused for a shipped node, a Capability, or a Bug.
 - **Decisions.** One append-only file per decision, beside live or in a revision's folder; a file is never rewritten, and an id clash between folders is refused before anything moves.
-- **Change log.** One file per change that touched a shipped node, holding its kind (`revised`, `linked`, `touched`), reason, and date. Writing an entry for a change that has one replaces it, except that `revised` is never replaced by `touched`. The 10 newest entries by date are kept; older ones are deleted. Entries are read newest first. A change id that is not a slug, or an empty reason, is refused.
+- **Change log.** One file per change that touched a shipped node, holding its kind (`revised`, `linked`, `touched`), reason, and date. Writing an entry for a change that has one replaces it, except that `revised` and `linked` are never replaced by `touched`, and a `linked` entry that replaces a `touched` one keeps its note after its own reason. The 10 newest entries by date are kept; older ones are deleted. Entries are read newest first. A change id that is not a slug, or an empty reason, is refused.
 - **Project brief.** Reads the product description and the project rules from the brief; a missing brief reads as empty. Writes either part, creating the brief when missing.
 - **Version stamp.** Reads and writes the stamp recording which package version, graph version, and migration level last set up the tree, and reports the running package's version.
 
@@ -64,5 +64,5 @@ What it guarantees:
 - Ticking an item on a `ready` slot leaves it `ready`; changing its body sends it to `draft`.
 - After a revision ships, its folder is gone, its decision files sit beside live, and a sibling revision whose sections it changed is `draft` with those sections in `live_changed`.
 - A shipped revision that changed only edges is reported as edges-only.
-- Writing an eleventh log entry deletes the oldest; a `touched` entry never replaces a `revised` entry of the same change.
+- Writing an eleventh log entry deletes the oldest; a `touched` entry never replaces a `revised` or `linked` entry of the same change, and a `linked` entry written over a `touched` one still holds the confirmation's note.
 - A missing project brief reads as an empty description and no rules.

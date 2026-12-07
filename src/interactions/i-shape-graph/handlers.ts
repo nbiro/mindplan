@@ -177,6 +177,11 @@ function writeEdge(edge: LinkEdge, change: string | undefined): { files: string[
   return { files, ...(opened ? { opened } : {}), ...(readiness.reset ? { reset: readiness.reset } : {}) };
 }
 
+/** Said once when linking opens a revision, so the edges-only refusal of a later text write is no surprise (SPEC §4.5). */
+const OPENED_BY_LINKING_NOTE =
+  "Opened by linking: takes edges only. If the change touched the node's files and kept its behavior, record it with " +
+  "patch_node_territory({ node_id, confirm: { change, note } }). To change its text or claims, reopen it with open_next({ node_id, change }).";
+
 /** Writes a validated set of edges, then recomputes states and the map. */
 function writeEdges(edges: LinkEdge[], change: string | undefined): Record<string, unknown> {
   const files: string[] = [];
@@ -194,7 +199,7 @@ function writeEdges(edges: LinkEdge[], change: string | undefined): Record<strin
   files.push(...syncNodes([...changedCapabilities, ...changedStability]));
   refreshPersistedMap();
   return {
-    ...(opened.size ? { opened_revision: [...opened] } : {}),
+    ...(opened.size ? { opened_revision: [...opened], opened_revision_note: OPENED_BY_LINKING_NOTE } : {}),
     ...(resets.length ? { readiness_reset: resets } : {}),
     ...(changedCapabilities.length ? { capabilities_recomputed: changedCapabilities.map((j) => ({ id: j.id, state: j.state })) } : {}),
     changed_files: changedFiles(files),
