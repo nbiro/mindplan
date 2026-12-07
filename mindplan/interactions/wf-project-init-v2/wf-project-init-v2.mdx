@@ -5,8 +5,6 @@ title: "Project init (blast-radius orient)"
 description: "Scaffold consumer mindplan/ plus agent playbook requiring get_blast_radius before Foundation/Workflow implementation; define-entities skill, MCP example, integrations, and AGENTS.md."
 state: deprecated
 shipped_at: 2026-07-15T20:12:38.451Z
-revisions: 1
-churn: 1
 created_at: 2026-07-15T20:09:06.542Z
 updated_at: 2026-07-19T18:33:37.347Z
 belongs_to:
@@ -19,7 +17,7 @@ depends_on:
 
 Scaffold consumer mindplan/ plus agent playbook requiring `get_blast_radius` before Foundation/Interaction implementation; define-entities skill, MCP example, integrations, and AGENTS.md.
 
-## Execution Logic
+## Behavior
 
 1. Run `node dist/index.js init` (or `mindplan-mcp init`) from project root.
 2. Creates `mindplan/` type dirs and installs from `templates/agent/`:
@@ -34,8 +32,3 @@ Playbook change: agents must call `get_blast_radius` on the owning Foundation/In
 - [x] Implementation complete (`AGENTS.md`, `templates/agent/playbook.md`, `mindplan/agent/playbook.md`)
 - [x] Tests passing (smoke covers init; no playbook-specific test)
 
-## Attachments
-
-_Wireframes, screenshots, and spec PDFs go in `attachments/`._
-
-{/* This file is MDX. MindPlan standard components (AtomicOp, AcceptanceCriteria, Attachment, StateBadge, DependsOn, BelongsTo) may be used here; see SPEC.md §6.4. */}

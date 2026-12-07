@@ -1,7 +1,7 @@
 /**
- * Find text in node territory — owned by i-find-text: find_in_node (matches in one node's body, each
- * with a snippet unique in its slot, ready for patch_node_territory's replace.find) and search_graph
- * (matching lines across every non-retired node). Read-only: no orientation gate, no record, no rules.
+ * Find text in node territory — owned by i-find-text: search_graph (SPEC §9.3): matching lines across
+ * every active node, or in one node with a snippet unique in its slot (ready for
+ * patch_node_territory's replace.find), or the owner of a file path. Read-only.
  *
  * The searched text is exactly what a replace edit's find is matched against: the live body below
  * the frontmatter without the `## Rules` and `## Decisions` sections, or an open revision file's
@@ -20,6 +20,9 @@ import { loadRevision } from "../../foundations/f-territory-store/revisions.js";
 import { openChanges, resolveRevisionChange } from "../../foundations/f-revision-model/index.js";
 import { blocked, findNode } from "../../foundations/f-compiler-rules/rules.js";
 import { isRetired } from "../../foundations/f-plan-views/views.js";
+import { claimCoversPath } from "../../foundations/f-source-index/claims.js";
+import { applyDelta } from "../../foundations/f-revision-model/index.js";
+import { isPipelineNodeType, isPlanState } from "../../foundations/f-domain-model/types.js";
 
 export const FIND_SLOTS = ["current", "next"] as const;
 export type FindSlot = (typeof FIND_SLOTS)[number];
@@ -178,56 +181,20 @@ function slotsToSearch(
   return { slots };
 }
 
-export function findInNode(args: {
-  node_id: string;
-  text: string;
-  slot?: FindSlot;
-  change?: string;
-  regex?: boolean;
-  case_sensitive?: boolean;
-  limit?: number;
-}): Record<string, unknown> {
-  const test = lineMatcher(args.text, args);
-  const node = findNode(loadGraph(), args.node_id);
-  const { slots, hint } = slotsToSearch(node, args.slot, args.change);
-  const limit = clampLimit(args.limit, DEFAULT_FIND_IN_NODE_LIMIT, MAX_FIND_IN_NODE_LIMIT);
-  const matches: Record<string, unknown>[] = [];
-  let total = 0;
-  for (const s of slots) {
-    const { lines, found } = hits(s.text, test);
-    total += found.length;
-    for (const hit of found) {
-      if (matches.length >= limit) break;
-      const snippet = uniqueSnippet(s.text, lines, hit.line - 1);
-      matches.push({
-        slot: s.slot,
-        ...(s.change ? { change: s.change } : {}),
-        line: hit.line,
-        section: hit.section,
-        match: hit.match,
-        snippet: snippet.snippet,
-        occurrences: snippet.occurrences,
-        ...(snippet.occurrences !== 1
-          ? { note: "no run of lines around this match is unique in the slot; use replace with all: true, or a section edit." }
-          : {}),
-      });
-    }
-  }
-  return {
-    node_id: node.id,
-    text: args.text,
-    matches,
-    total,
-    ...(total > matches.length ? { more: total - matches.length } : {}),
-    ...(hint ? { hint } : {}),
-  };
-}
 
+/**
+ * search_graph with `text`: matching lines `{ node_id, type, change?, section, line, match }` over
+ * every active node (live and each open revision). With `node_id`, only that node (live plus the
+ * revision `change` names, or its only one), and each match carries `snippet`: whole lines unique
+ * in that slot, usable as `replace.find`.
+ */
 export function searchGraph(args: {
   text: string;
   regex?: boolean;
   case_sensitive?: boolean;
   type?: NodeType;
+  node_id?: string;
+  change?: string;
   limit?: number;
 }): Record<string, unknown> {
   const test = lineMatcher(args.text, args);
@@ -235,28 +202,47 @@ export function searchGraph(args: {
     throw blocked(`unknown type "${args.type}". Allowed: ${NODE_TYPES.join(", ")}.`);
   }
   const limit = clampLimit(args.limit, DEFAULT_SEARCH_GRAPH_LIMIT, MAX_SEARCH_GRAPH_LIMIT);
-  const nodes = loadGraph()
-    .nodes.filter((n) => !isRetired(n) && (args.type === undefined || n.type === args.type))
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const graph = loadGraph();
+  const one = args.node_id !== undefined;
+  const nodes = one
+    ? [findNode(graph, args.node_id!)]
+    : graph.nodes
+        .filter((n) => !isRetired(n) && (args.type === undefined || n.type === args.type))
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const matches: Record<string, unknown>[] = [];
   let total = 0;
+  let hint: string | undefined;
   for (const node of nodes) {
-    const slots: SlotText[] = [{ slot: "current", text: liveText(node) }];
-    for (const change of openChanges(node)) slots.push({ slot: "next", change, text: revisionText(node, change) });
+    let slots: SlotText[];
+    if (one) {
+      const picked = slotsToSearch(node, undefined, args.change);
+      slots = picked.slots;
+      hint = picked.hint;
+    } else {
+      slots = [{ slot: "current", text: liveText(node) }];
+      for (const change of openChanges(node)) {
+        if (args.change === undefined || change === args.change) slots.push({ slot: "next", change, text: revisionText(node, change) });
+      }
+    }
     for (const s of slots) {
-      const { found } = hits(s.text, test);
+      const { lines, found } = hits(s.text, test);
       total += found.length;
       for (const hit of found) {
         if (matches.length >= limit) break;
-        matches.push({
+        const row: Record<string, unknown> = {
           node_id: node.id,
           type: node.type,
-          slot: s.slot,
           ...(s.change ? { change: s.change } : {}),
-          line: hit.line,
           section: hit.section,
+          line: hit.line,
           match: cutLine(hit.match, hit.index),
-        });
+        };
+        if (one) {
+          const snip = uniqueSnippet(s.text, lines, hit.line - 1);
+          row.snippet = snip.snippet;
+          if (snip.occurrences !== 1) row.note = "no run of lines around this match is unique; use replace with all: true, or a section edit.";
+        }
+        matches.push(row);
       }
     }
   }
@@ -265,5 +251,36 @@ export function searchGraph(args: {
     matches,
     total,
     ...(total > matches.length ? { more: total - matches.length } : {}),
+    ...(hint ? { hint } : {}),
   };
+}
+
+/**
+ * search_graph with `path`: the started node whose claim covers the file (a live claim first), or
+ * `owner_id: null`. A plan's claim (a draft or ready node or revision) is not ownership (SPEC §8.1).
+ */
+export function findOwner(args: { path: string }): Record<string, unknown> {
+  const rel = args.path.replace(/\\/g, "/").replace(/^\.\//, "");
+  const graph = loadGraph();
+  const candidates: { node: MindPlanNode; claim: string; live: boolean }[] = [];
+  for (const node of graph.nodes) {
+    if (!isPipelineNodeType(node.type) || isRetired(node) || isPlanState(node.state)) continue;
+    const live = (node.implements ?? []).find((c) => claimCoversPath(c, rel));
+    if (live) {
+      candidates.push({ node, claim: live, live: true });
+      continue;
+    }
+    for (const rev of node.open_revisions ?? []) {
+      if (isPlanState(rev.state)) continue;
+      const c = applyDelta(node.implements, rev.implements).find((e) => claimCoversPath(e, rel));
+      if (c) {
+        candidates.push({ node, claim: c, live: false });
+        break;
+      }
+    }
+  }
+  candidates.sort((a, b) => Number(b.live) - Number(a.live));
+  const hit = candidates[0];
+  if (!hit) return { path: rel, owner_id: null };
+  return { path: rel, owner_id: hit.node.id, owner_state: hit.node.state, claim: hit.claim };
 }

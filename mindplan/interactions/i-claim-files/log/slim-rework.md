@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: set_test_files folds into set_implementation_files as tests_add/tests_remove; added_claims markers, hints and implicit orientation are gone.
+- Date: 2026-12-07

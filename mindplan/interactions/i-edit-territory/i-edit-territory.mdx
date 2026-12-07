@@ -2,14 +2,11 @@
 id: i-edit-territory
 type: Interaction
 title: "Edit a node's territory"
-description: "Agent edits a node's territory: body, section, replace, checkboxes, title, description, role, a revision's change id, aliases, declared splits, node rules, and attachments."
+description: "Agent writes a node's text, checklist, rules, and aliases with patch_node_territory, fixes wording on a shipped node in place, or confirms that a change left shipped nodes' behavior as it was."
 state: stable
-shipped_at: 2026-11-12T18:32:51.266Z
-revisions: 9
-churn: 7.522
-churn_behavior: 2.883
+shipped_at: 2026-12-07T15:43:56.714Z
 created_at: 2026-10-31T11:58:03.545Z
-updated_at: 2026-11-12T18:32:51.266Z
+updated_at: 2026-12-07T15:43:56.714Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -20,14 +17,8 @@ depends_on:
 implements:
   - src/interactions/i-edit-territory/
 tests:
-  - src/foundations/f-test-harness/batch-edits.test.mjs
-  - src/foundations/f-test-harness/change-neighbors.test.mjs
-  - src/foundations/f-test-harness/ergonomics.test.mjs
-  - src/foundations/f-test-harness/honesty.test.mjs
-  - src/foundations/f-test-harness/open-closed.test.mjs
-  - src/foundations/f-test-harness/orient-gate.test.mjs
-  - src/foundations/f-test-harness/search-index.test.mjs
-  - src/foundations/f-test-harness/smoke.mjs
+  - src/foundations/f-test-harness/lifecycle.test.mjs
+  - src/foundations/f-test-harness/revisions.test.mjs
   - src/foundations/f-test-harness/transient-io.test.mjs
 ---
 
@@ -35,63 +26,50 @@ tests:
 
 ## Purpose
 
-The one writer of a node's prose and territory metadata through MCP: body, sections, exact replacements, checkboxes, title, description, role, change ids, aliases, declared splits, node rules, and attachments. Contract edits on a ready slot send it back to draft, so readiness always means reviewed.
+Let an agent write a node's text, tick its checklist, set its rules and aliases, fix wording on a shipped node, or record that a change touched shipped nodes' files without changing their behavior. Text lands where the lifecycle allows it: an unshipped node in place, a shipped node only through its open revision or as a wording fix.
 
 ## Actor & Trigger
 
-Agent calls `patch_node_territory`, `patch_node_rules`, `put_attachment`, or `remove_attachment` when a node's text or files should match the work, before the feature code.
+- **Actor:** a coding agent over MCP.
+- **Trigger:** `patch_node_territory` with `node_id` (or `node_ids` with `confirm`).
 
-## PRD / Execution Logic
+## Behavior
 
-Intended files: `src/interactions/i-edit-territory/` (`handlers.ts`, `tools.ts`).
+**What it writes**
 
-- **patch_node_territory** preserves `## Rules` and Blocks a body containing one (naming `patch_node_rules`), and Blocks `## Decisions` (use `record_decision`). Besides `body` it takes `section` + `text` and `replace { find, with, all? }`; `body` cannot be combined with them; `section` without `text` is Blocked. `replace` also takes a list of `{ find, with, all? }` entries (1 to 50), for rewording several places of a long body in one call: the entries are applied in order to one in-memory body, so a later `find` sees the text the earlier ones left and must be unique at its step unless `all`, and the body is written once. All or none: when any entry is Blocked (empty, not found, matching several places, or a `with` holding a heading the node owns elsewhere), the Block names each failing entry by its position counted from 1 (`replace entry 2 of 5: find text not found …`), the remaining entries being tried on the body without it, and nothing is written. A list goes wherever one replace goes: a revision, a pre-ship node, and `reason: "text"` on a shipped node. `toggle_checkboxes` items take `all`, `note`, and `not_applicable` and return `toggled`. Title, description, and role write the pre-ship live slot or an open next; on a shipped live slot they are Blocked
-- **Readiness reset.** A contract write to a `ready` slot (title, description, role, body, section, replace, `add_checklist_items`) moves it back to `draft` and returns `readiness_reset`; `toggle_checkboxes` (a tick on an existing item is evidence of work done, not a contract change), `change` / `change_ref`, aliases, `split_into`, rules, and attachments never reset
-- **Wording fix in place.** `reason: "text"` on a shipped (`stable` / `unstable`) Foundation, Interaction, or Interface writes `title`, `description`, `body`, `section`, or `replace` to the live file in place (`patchShippedText`), whatever revisions are open: no `open_next`, decision gate, or ship, and no change to `revisions` or `churn`. The body's `## ` headings and checklist items must be the same before and after (`assertWordingOnly`, fenced code skipped), else it is Blocked and nothing is written; any other patch field or `slot: "next"` with it is Blocked. The reply carries `reason: "text"` and `in_place: true`; the live file's `updated_at` and git diff are the record. Before first ship, and on a Capability or Bug, the reason changes nothing
-- **Change ids.** `change` / `change_ref` set the change of the slot that holds a revision (the open next, or a pre-ship live slot). On a shipped node with no open next either one is Blocked (`shippedChangeBlocked`, `f-plan-writes`): its files are edited in place and need no change id. A write that passes `change` runs inside `withChangeCleanup` (`f-plan-writes`), so moving the last revision off a change drops that change's planned edges
-- **Aliases** on any active node, shipped ones included, live and next alike, without `open_next` or a readiness reset
-- **Declared splits.** `split_into` on a node with an open revision writes the next file's `split_into` as the live list plus the parts (`writeNextSplitInto`), validated first (`validateSplitInto`): a Foundation splits into other active Foundations (recorded at ship for the parts it then `depends_on`); an Interaction into other active Interactions that share one of its Capabilities; an Interface into the Interactions it exposes. A marked part that will not count at ship yet returns a `split_into:` warning. **Clearing a wrong split.** `split_into: []` on a shipped node with no open revision removes its `split_at` and `split_into` in place (no `open_next`, no readiness reset) and recounts `churn` from the node file's git history without the split reset (`shipHistory`, `replayChurn`, f-compiler-rules); outside git the stored `churn` is kept. A node with no split record is Blocked (nothing to clear); a non-empty list without an open revision stays Blocked with `open_next`
-- **patch_node_rules({ node_id, rules })** replaces `## Rules` on any active node (live and an open next alike), never changes state or readiness, Blocks a heading line, and returns `rules_impact` (`rulesImpact`, `f-graph-search`) so the author sees whose work the edit reaches. The text it wrote counts as received by this session (`recordRulesSent`, `f-orientation-ledger`), so the author's next write on a node those rules reach is not Blocked for rules it wrote itself; every other session still is
-- **Attachments.** `put_attachment` / `remove_attachment` write or remove a file under the node's attachments folder (next-attachments while a revision is open)
-- Orientation gate on `node_id` (`gateWrite`, `f-plan-writes`)
+- `title`, `description`, `role` (Foundations only): the slot's scalars.
+- `body` replaces the whole body; `section` + `text` rewrites one `##` section; `replace` (one `{ find, with, all? }` or up to 50 applied in order) replaces exact text, `find` unique unless `all`. One failing entry writes nothing. `body` cannot be combined with `section` or `replace`.
+- `add_checklist_items` appends unticked items `{ text, id? }`; `toggle_checkboxes` ticks or unticks items by `id` or exact text, optionally closing them with `note` or `not_applicable`.
+- `change` / `change_ref` set the change id of a node that has not shipped.
+- `rules` replaces the node's rules on the live file (`""` clears them); `aliases` replaces its search aliases on the live file. Neither needs a revision. A rule check line that is invalid is `Blocked:` and nothing is written. Writing rules records them as delivered to this session.
+- No text may contain a `## Rules` or `## Decisions` heading.
 
-Depends on: `f-plan-writes`, `f-compiler-rules`, `f-territory-store`, `f-graph-search`, `f-source-index`, `f-orientation-ledger`, `f-domain-model`, `f-tool-kit`.
+**Where text goes**
 
-- **Open revisions (0.18.0).** `patch_node_territory`, `put_attachment`, and `remove_attachment` take `change` to pick the revision (optional with at most one open); `slot: "next"` means that revision. Editing a section of a revision that has a conflict on it leaves the conflict until `resolve_conflict`
+- A node that has not shipped: its live file.
+- A shipped node with an open revision: that revision, picked by `change` (several open and no `change` is `Blocked:` listing them). A revision opened by linking takes no text: the write is `Blocked: Reopen` and names `open_next`.
+- A shipped node with no open revision: `Blocked:`, naming `open_next` for a behavior change, `reason: "text"` for wording, and `confirm` for a change that left behavior as it was.
+- `reason: "text"` on a shipped node writes title, description, body, section, or replace to live in place, even with a revision open. It may not add, remove, or rename a `##` heading, and takes no role, checklist edit, or change id. Each open revision whose live part changed is reset and reported in `reset`.
+- A write to a `ready` slot that changes its contract sends it back to `draft` (`readiness_reset`); a change id or a checkbox tick does not.
 
-## Cleanup (0.18)
+**Confirm**
 
-One graph load per call serves the orientation gate and every pre-write check; a patch on a revision reads only that revision (`loadRevision`) and writes it once (`writeRevision`), body, scalars, and readiness together.
+- `confirm: { change, note }` with `node_id` or `node_ids` writes a `touched` entry in each node's change log for that change. It takes no other edit. Every node must be a shipped, active Foundation, Interaction, or Interface. An existing `revised` entry for the same change is kept. The log keeps at most 10 entries per node.
 
-## Checklist ids and kinds
+**Gates and result**
 
-While a stable or unstable node relies on a node in review under the relaxed dependency rule (`f-compiler-rules`), any patch that undoes its build items is Blocked, naming the dependents: the guard judges the body the whole call leaves (toggles, `add_checklist_items`, body, section, and replace together), on a revision's computed body or through the store's `checkBody(before, after)` hook on live, before anything is written. `add_checklist_items` never inserts inside fenced code or between an item and its continuation lines. `split_into` on a revision writes only the parts that revision declares, replacing earlier ones; `[]` clears them. The unlinked-part warning (`unlinkedSplitParts`) judges the deduped list the call wrote and skips parts live already records. The handler leaves the frontmatter and open-revision checks to the store, so a missing slot is Blocked once, by the store.
-
-`toggle_checkboxes` items take `id` (a stable item id such as `spec`, `impl`, `verify`, `review-copy`) or `contains`, which must now equal the item's full text (tag and annotations excluded); a substring that is not the whole text is Blocked naming the matching items and their ids. `add_checklist_items: [{ text, id?, kind? }]` appends items to the Atomic Ops section of the picked slot.
-
-## Tool descriptions
-
-Each tool's description says when to call it, what it does, and its key parameters, and ends with `Details: get_spec({ topic: "<tool>" })`; the full contract is the tool's SPEC §8 entry.
-
-- **Implicit orientation.** `patch_node_territory` passes the write gate through `gateWriteOrOrient` (`f-plan-writes`): on a node never oriented on in this session it orients the node and returns `oriented: true` with its rules; a node whose rules changed still Blocks. `patch_node_rules` and the attachment writes keep the plain gate
-- **Rule checks on write.** `patch_node_rules` Blocks, writing nothing, when a `check:` line of the new rules is invalid (`f-graph-search` rule checks), naming the rule and the problem
+- A node with its own rules is `Blocked: Orientation` until `orient_for_work` delivered them; every write needs the project rules delivered (`Blocked: Rules`).
+- The reply carries `node_id`, the patched fields, `state`, open `revisions`, `toggled`, `readiness_reset` or `reset` when they happened, and `changed_files`.
 
 ## Acceptance Criteria
 
-- `section` rewrites one section and leaves the rest; `replace` is Blocked unless the text matches exactly once (or `all`)
-- A `replace` list of three entries rewrites three places with one file write; when its second entry's text is not found the call is Blocked naming entry 2 and the body is unchanged; with `reason: "text"` on a shipped node the list is written to live in place
-- Each contract write on a `ready` next slot returns `next_state: "draft"` and `readiness_reset`; the same write on an in-progress slot changes no state; `patch_node_rules` and change writes never reset readiness
-- After `patch_node_rules` on a Foundation, the same session's write on a node that depends on it passes the orientation gate, and another session's is `Blocked: Orientation`
-- `patch_node_rules` then `patch_node_territory` leaves the rules intact; with an open evolution the rules appear in both files; Blocked on unknown id, retired node, closed Bug, or a heading line
-- `change` (any value, `""` included) or `change_ref` on a shipped node with no open next is Blocked naming in-place edits and `open_next`, and writes nothing
-- `aliases` are written, `[]` clears them, an alias over 60 characters is rejected
-- `split_into` on the node itself, on a node with no open revision, or naming a node of the wrong kind is Blocked; an Interaction may mark Interactions in one of its Capabilities and an Interface the Interactions it exposes
-- `toggle_checkboxes` on a `ready` node or revision leaves it `ready`; `add_checklist_items` on it returns `readiness_reset`
-- `reason: "text"` with a `replace` on a shipped node changes the live file in one call, with a revision open or not; with a description it rewords the shipped description; with a body that changes the `## ` sections, or with `add_checklist_items`, it is Blocked and writes nothing
-- Verified via `npm test`
-
-- `split_into: []` on a shipped node with a split record and no open revision clears `split_at` and `split_into`, keeps `revisions`, and recounts `churn` without the reset; on a node with no split record it is Blocked
-
-## Attachments
-
-_None._
+- On a draft node, `body` replaces the body and `section` + `text` changes only that section.
+- `replace` with a `find` that occurs twice and no `all` is `Blocked:` and writes nothing; with 3 entries where the last fails, none is applied.
+- On a shipped node with no revision, a `body` write is `Blocked:` naming `open_next`, `reason: "text"`, and `confirm`.
+- `reason: "text"` rewording a sentence on a shipped node writes live; one that renames a `##` heading is `Blocked:` and writes nothing.
+- A wording fix on a node with an open revision returns `reset` naming that revision.
+- On a shipped node with one open revision, a `section` write lands in the revision and live is unchanged.
+- A contract write to a `ready` node returns `readiness_reset` and the node is `draft`; ticking a checkbox leaves it `ready`.
+- `rules` on a shipped node is written without a revision; `""` removes the section.
+- `confirm` on two shipped nodes writes one log entry each; on a draft node it is `Blocked:`; combined with `body` it is `Blocked:`.
+- A text containing `## Rules` is `Blocked:`.

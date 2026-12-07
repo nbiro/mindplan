@@ -42,6 +42,3 @@ Seen with mindplan-mcp 0.5.2.
 - [x] Fix implemented — note: new src/foundations/f-territory-store/io.ts retries those codes up to five times over about 0.3 s with a synchronous back-off; every node-file and project-brief read, write, and unlink in store.ts and project.ts goes through it, and next-attachments removal passes maxRetries; SPEC §1.1
 - [x] Regression test added — note: transient-io.test.mjs checks each transient code is retried, other errors and an outlasting lock throw, and 25 rounds of open_next then patch_node_territory plus record_decision in one batch all succeed; a real OS lock is not simulated
 
-## Attachments
-
-_None._

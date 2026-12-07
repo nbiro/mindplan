@@ -1,24 +1,23 @@
 /**
- * CLI Interface — argv parsing, help, stdout/stderr, exit codes for check / view / hook / --version. Setting up and
- * upgrading a project are MCP tools (setup_project, upgrade_project), not commands.
- * Dispatches to Interaction entrypoints; does not own integrity math.
+ * CLI Interface (SPEC §10) — argv parsing, help, stdout/stderr, and exit codes for check, view,
+ * doctor, force-unship, hook, and --version. Setting up and migrating a project is the MCP tool
+ * setup_project. Dispatches to Interaction entrypoints; owns no rules.
  */
 
-import {
-  renderCheckOutput,
-  runIntegrityCheck,
-  type MergeLevel,
-} from "../../interactions/i-check-integrity/check.js";
+import { renderCheckOutput, runIntegrityCheck } from "../../interactions/i-check-integrity/check.js";
+import { doctor } from "../../interactions/i-doctor/handlers.js";
+import { forceUnship } from "../../interactions/i-change-status/handlers.js";
 import { runViewExport } from "../../interactions/i-export-map/handlers.js";
 import * as fs from "fs";
 import { preToolUseDecision } from "../../foundations/f-agent-hook/hook.js";
 import { stopHookDecision } from "../../interactions/i-check-integrity/stop-hook.js";
+import { pushGuardDecision } from "../../interactions/i-check-integrity/push-guard.js";
 import { sessionStartContext } from "../../interactions/i-read-brief/session-start.js";
 import { packageVersion } from "../../foundations/f-territory-store/version.js";
 
 /** Claude Code hook handlers by name: each takes the stdin payload and returns its JSON, or null. */
 const HOOKS: Record<string, (input: unknown) => string | object | null> = {
-  "pre-tool-use": (input) => preToolUseDecision(input),
+  "pre-tool-use": (input) => preToolUseDecision(input) ?? pushGuardDecision(input),
   "session-start": (input) => sessionStartContext(input),
   stop: (input) => stopHookDecision(input),
 };
@@ -92,32 +91,18 @@ function runViewCli(argv: string[]): void {
   } else {
     process.stdout.write(result.diagram);
   }
-  printRemovedLegacyFiles(result.removed_legacy_files);
+  for (const entry of result.removed_legacy_files) console.error(`Removed ${entry.from} (kept ${entry.to})`);
 }
 
-function parseCheckArgs(argv: string[]): { base?: string; merge?: MergeLevel; after_merge?: boolean; root?: string } {
+function parseCheckArgs(argv: string[]): { base?: string; root?: string } {
   let base: string | undefined;
-  let merge: MergeLevel | undefined;
-  let after_merge: boolean | undefined;
   let root: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--base") {
       const value = argv[++i];
-      if (!value) throw new Error("Blocked: --base requires a git ref.");
+      if (!value) throw new Error("Blocked: --base requires a branch or ref.");
       base = value;
-    } else if (arg === "--merge" || arg.startsWith("--merge=")) {
-      const value = arg === "--merge" ? undefined : arg.slice("--merge=".length);
-      if (value !== undefined && value !== "strict") {
-        throw new Error(`Blocked: unknown merge level "${value}". Use --merge or --merge=strict.`);
-      }
-      const level: MergeLevel = value === "strict" ? "strict" : true;
-      if (merge !== undefined && merge !== level) {
-        throw new Error("Blocked: --merge and --merge=strict were both passed. Pass one merge level.");
-      }
-      merge = level;
-    } else if (arg === "--after-merge") {
-      after_merge = true;
     } else if (arg === "--root") {
       const value = argv[++i];
       if (!value) throw new Error("Blocked: --root requires a path (a checkout holding mindplan/).");
@@ -128,19 +113,13 @@ function parseCheckArgs(argv: string[]): { base?: string; merge?: MergeLevel; af
       throw new Error(`Blocked: unknown check option "${arg}".`);
     }
   }
-  return { base, merge, after_merge, root };
+  return { base, root };
 }
 
 function runCheckCli(argv: string[]): void {
   try {
     const opts = parseCheckArgs(argv);
-    const result = runIntegrityCheck({
-      base: opts.base,
-      merge: opts.merge,
-      after_merge: opts.after_merge,
-      ...(opts.root !== undefined ? { cwd: opts.root } : {}),
-    });
-    printRemovedLegacyFiles(result.removedLegacyFiles);
+    const result = runIntegrityCheck({ base: opts.base, ...(opts.root !== undefined ? { cwd: opts.root } : {}) });
     const output = renderCheckOutput(result);
     if (result.ok) {
       console.log(output);
@@ -152,24 +131,11 @@ function runCheckCli(argv: string[]): void {
     const message = err instanceof Error ? err.message : String(err);
     if (message === "HELP") {
       console.log(`Usage:
-  mindplan-mcp check                  Graph load + file ownership (default; CI mode)
-  mindplan-mcp check --base <ref>     Also enforce dirty-src ownership vs base
-  mindplan-mcp check --merge          Merge gate: also Block work still in review
-  mindplan-mcp check --merge=strict   Also Block in-progress work whose claimed files changed
-  mindplan-mcp check --after-merge    Also Block what merging a graph-changing branch left behind
-  mindplan-mcp check --root <path>    Check the checkout at <path> instead of MINDPLAN_ROOT / cwd
+  mindplan-mcp check [--base <ref>] [--root <path>]
 
 Options:
-  --base <ref>      Opt-in dirty-src vs this git ref; the strict merge gate's base
-  --merge           Block in-review nodes and Bugs (run on PRs to the default branch)
-  --merge=strict    Also Block in-progress nodes whose claimed files changed against
-                    --base (default: the main/master merge base; an explicit --base
-                    also runs dirty-src)
-  --after-merge     Block git conflict markers under mindplan/, a node id in two folders,
-                    a decision id in two files, a revision file that does not parse,
-                    a tracked mindplan/map.md, a missing or behind version.json;
-                    Warn on revisions based on an older live (rebase_revision)
-  --root <path>     Project root to check (default: MINDPLAN_ROOT, else cwd)
+  --base <ref>    The branch to compare with (default: the closest branch in config base, else main/master)
+  --root <path>   Project root to check (default: MINDPLAN_ROOT, else cwd)
 `);
       return;
     }
@@ -178,18 +144,33 @@ Options:
   }
 }
 
-function printRemovedLegacyFiles(removed: { from: string; to: string }[]): void {
-  for (const entry of removed) {
-    console.error(`Removed ${entry.from} (kept ${entry.to})`);
+/** `mindplan-mcp force-unship <id> --confirm unship:<id> [--to draft|ready|in-progress]` (SPEC §10). */
+function runForceUnshipCli(argv: string[]): void {
+  const id = argv[0];
+  let confirm = "";
+  let to: "draft" | "ready" | "in-progress" | undefined;
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i] === "--confirm") confirm = argv[++i] ?? "";
+    else if (argv[i] === "--to") {
+      const v = argv[++i];
+      if (v !== "draft" && v !== "ready" && v !== "in-progress") throw new Error("Blocked: --to takes draft, ready, or in-progress.");
+      to = v;
+    } else throw new Error(`Blocked: unknown force-unship option "${argv[i]}".`);
   }
+  if (!id) throw new Error("Blocked: force-unship needs a node id.");
+  console.log(JSON.stringify(forceUnship({ node_id: id, confirm, new_status: to }), null, 2));
 }
+
 
 function printHelp(): void {
   console.log(`Usage:
   mindplan-mcp              Start the MCP server (stdio)
   mindplan-mcp view         Print a Mermaid/DOT projection of the territory graph
   mindplan-mcp export       Alias for view
-  mindplan-mcp check        Offline integrity: graph + file ownership (default CI mode)
+  mindplan-mcp check        The integrity check (SPEC §8)
+  mindplan-mcp doctor       Server, graph status, and load time
+  mindplan-mcp force-unship <id> --confirm unship:<id> [--to draft|ready|in-progress]
+                            Undo a mistaken ship (a person confirms it)
   mindplan-mcp hook pre-tool-use
                             Claude Code PreToolUse hook: deny host file writes on mindplan/
                             (stdin: the hook JSON; installed by setup_project install_hook)
@@ -200,10 +181,8 @@ function printHelp(): void {
   mindplan-mcp help         Show this message
   mindplan-mcp --version    Print the installed version (also -v, version)
 
-Set up or upgrade a project:
-  Register the MindPlan MCP server with your agent, then ask it to set up MindPlan.
-  The agent calls setup_project (no graph yet) or upgrade_project (graph behind the server);
-  every other tool says which one when it is needed.
+Set up or migrate a project:
+  Register the MindPlan MCP server with your agent, then ask it to set up MindPlan (setup_project).
 
 View options:
   --format, -f mermaid|dot  Diagram format (default: mermaid)
@@ -212,16 +191,7 @@ View options:
   --output, -o <file>       Write diagram to a file instead of stdout
 
 Check options:
-  --base <ref>              Opt-in dirty-src ownership vs this git ref (not used by CI);
-                            also the base of --merge=strict
-  --merge                   Merge gate: Block in-review nodes and Bugs (a PR to the default
-                            branch must ship them first, or move them back to in-progress)
-  --merge=strict            Also Block in-progress nodes whose claimed files changed against
-                            the base (default: the main/master merge base)
-  --after-merge             After merging a branch that changed mindplan/: Block conflict
-                            markers, duplicate node or decision ids, an unparsable revision
-                            file, a tracked map.md, a stale version.json; Warn on revisions
-                            based on an older live (rebase_revision)
+  --base <ref>              The branch to compare with
   --root <path>             Check the checkout at <path> (default: MINDPLAN_ROOT, else cwd)
 
 Environment:
@@ -235,12 +205,20 @@ Environment:
  */
 export function runCli(argv: string[] = process.argv): boolean {
   const cmd = argv[2];
-  if (cmd === "init") {
-    console.error(
-      "mindplan-mcp init is gone: set up and upgrade a project from your agent through the MindPlan MCP server. " +
-        "Register the server, then ask the agent to set up MindPlan (setup_project) or upgrade the graph (upgrade_project)."
-    );
-    process.exit(1);
+  if (cmd === "doctor") {
+    console.log(JSON.stringify(doctor(), null, 2));
+    return true;
+  }
+
+  if (cmd === "force-unship") {
+    try {
+      runForceUnshipCli(argv.slice(3));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(message.startsWith("Blocked:") ? message : `Error: ${message}`);
+      process.exit(1);
+    }
+    return true;
   }
 
   if (cmd === "view" || cmd === "export") {

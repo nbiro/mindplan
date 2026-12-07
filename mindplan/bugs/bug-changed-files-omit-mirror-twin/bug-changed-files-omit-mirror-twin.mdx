@@ -41,6 +41,3 @@ Evidence: filing this Bug reproduced it. Linking `affects` to `f-territory-store
 - [x] Fix implemented — note: `patchFrontmatter` returns the twin path; `addEdgeToFrontmatter`, `removeEdgesFromFrontmatter`, and `writeImplementsFrontmatter` return `{ readinessReset, twin }`; `patchNodeTerritory` returns `twin`. `syncNodes` returns each recomputed node's live path plus its twin, and every handler adds the twin to `changed_files` (decision `d-writers-return-twin-path`; SPEC §8.1 `patch_node_territory` and §8.2 `changed_files` name the twin)
 - [x] Regression test added — note: `twins.test.mjs` covers link affects, Bug resolved (single and batch), unlink, a live territory patch, and live leads_to link/unlink on shipped nodes, and diffs every one of its writes against disk; 17 checks fail on origin/main and all pass with the fix
 
-## Attachments
-
-_None._

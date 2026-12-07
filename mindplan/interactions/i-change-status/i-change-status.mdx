@@ -2,13 +2,11 @@
 id: i-change-status
 type: Interaction
 title: "Change a node's status"
-description: "Agent moves a node along the build or bug pipeline: one node, an ordered batch, or a scoped walk with dry run that can walk past blocked members; ship and promotion count revisions and record declared splits; force_unship undoes a ship."
+description: "Agent moves nodes along the build or Bug pipeline: one slot, an ordered batch, or a validated walk of a change; it ships, retires, and discards revisions or whole changes. A person undoes a mistaken ship with the CLI."
 state: stable
-shipped_at: 2026-11-03T11:22:44.366Z
-revisions: 6
-churn: 5.847
+shipped_at: 2026-12-07T15:43:56.313Z
 created_at: 2026-10-31T11:58:03.397Z
-updated_at: 2026-11-07T22:33:15.562Z
+updated_at: 2026-12-07T15:43:56.313Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -19,78 +17,51 @@ depends_on:
 implements:
   - src/interactions/i-change-status/
 tests:
-  - src/foundations/f-test-harness/change-neighbors.test.mjs
-  - src/foundations/f-test-harness/decisions.test.mjs
-  - src/foundations/f-test-harness/ergonomics.test.mjs
-  - src/foundations/f-test-harness/honesty.test.mjs
-  - src/foundations/f-test-harness/lean-replies.test.mjs
-  - src/foundations/f-test-harness/open-closed.test.mjs
-  - src/foundations/f-test-harness/planned-wiring.test.mjs
-  - src/foundations/f-test-harness/smoke.mjs
-  - src/foundations/f-test-harness/twins.test.mjs
+  - src/foundations/f-test-harness/lifecycle.test.mjs
+  - src/foundations/f-test-harness/revisions.test.mjs
 ---
 
 # Change a node's status
 
 ## Purpose
 
-Moves Foundations, Interactions, Interfaces, and Bugs along their pipelines through the compiler gates, one node, an ordered batch, or a scoped walk validated in memory before the first write, and undoes a ship with `force_unship`. Ship is where a node's revision count, ship rate, and declared split are recorded, so the hotspot signals stay true.
+Moves Foundations, Interactions, Interfaces, and Bugs along their pipelines through the server's gates: one slot, an ordered batch, or a whole change at once. It is where a node or a revision ships, where a node is retired, and where a revision or a whole change is discarded. A person, not an agent, undoes a mistaken ship.
 
 ## Actor & Trigger
 
-Agent calls `update_node_status` to self-ready, build, review, or ship work (Bug: triage, fix, resolve), or `force_unship` with the `unship:<id>` confirm token to take a shipped node back to a pre-ship state.
+- An agent calls `update_node_status` to plan, start, ship, cancel, deprecate, or discard work, and to triage, fix, and resolve a Bug.
+- A person runs `mindplan-mcp force-unship <id> --confirm unship:<id> [--to draft|ready|in-progress]` to take a mistakenly shipped node back.
 
-## PRD / Execution Logic
+## Behavior
 
-Intended files: `src/interactions/i-change-status/` (`handlers.ts`, `tools.ts`).
-
-- **Status gate.** A move to `in-review` or `ship` runs `assertCheckCleanForNode` after the transition's own rules and before any write; `staleTextWarnings` ride along as `warnings` and never block
-- **Decision gate.** A move to `in-review` (single, batch, scoped walk, and their dry runs) runs `assertDecisionForReview`; one `DecisionContext` serves a call's validation and every step
-- **Scoped status.** `scope` (`all_open_updates` | `node_and_dependents` with `node_id` | `change` with `change`) and `new_status` as the target: selects the open updates, orders Foundations, Interactions, Interfaces, walks each through `draft → ready → in-progress → in-review → ship`, and validates the whole walk in memory first (`promoteInMemory` mirrors `promoteNextSlot` field for field, revision count, rate, and split included), writing nothing when a step would be Blocked. `dry_run` returns `{ dry_run, plan, blocked, warnings? }`
-- **Walk past blocked members.** `skip_blocked: true` (scoped walks only) validates each node's whole walk in memory on its own, in walk order, on top of the nodes already validated: a node whose walk would be Blocked at any step stays where it is (no partial steps), and so does every later node that cannot move without it (the gates Block them in turn). The rest walk to the target. The result (and its `dry_run`) adds `blocked: [{ node_id, step, reason }]`; when no node can move it is Blocked and writes nothing. Without it a scoped walk stays all-or-nothing
-- **Review is not skipped silently.** A scoped walk to `ship` past nodes not yet `in-review` is Blocked unless `skip_review: true`, which walks each through the in-review gate and lists `skipped_review`
-- **Ship.** First ship clears the live change id, writes `shipped_at`, `revisions`, and `churn`, and strips the Atomic Ops (`stripLiveAtomicOps`); promotion (`promoteNextSlot`) copies next over live, adds one to `revisions`, decays `churn` and its parts and bumps them by the revision's `reason` (`churnFieldsAfterShip`, `f-domain-model`: only `behavior`, `wiring`, or no reason add 1), and records a declared split (`splitParts`: the marked `split_into` parts, as `f-domain-model` defines them per type), resetting `churn` to 0. A ship, cancel, or promotion that closes a change drops its planned edges (`withChangeCleanup`, `f-plan-writes`); retiring a shipped node touches no change id
-- **force_unship** validates Rule 11, gives the live file fresh Atomic Ops, keeps `revisions`, stores `churn` and its parts (`churn_behavior`, `churn_wiring`) decayed to now with `churn_at` (a reship counts like a ship with no reason), clears `added_claims`, deletes any next file, and restores the live file and the in-memory record when any step fails
-- **Small results.** A single move returns `state`, `next_state`, and `changed_files` (the record only with `verbose`); a batch returns `lines`, one `id: from -> to` per node
-- Orientation gate on every node a non-dry move transitions (`gateWrite`, `f-plan-writes`); one `Blocked: Orientation` names every unoriented node, and a `scope: "change"` walk names `orient_for_work({ change })`
-
-Depends on: `f-plan-writes`, `f-compiler-rules`, `f-territory-store`, `f-source-index`, `f-domain-model`, `f-tool-kit`.
-
-- **Open revisions (0.18.0).** `update_node_status` takes `change` to pick a node's revision (optional when it has at most one); the scoped `change` walk moves each member's revision of that change, ordered on `graphUnder(graph, change)` so a depends_on a member's revision adds is walked dependency first; the `all_open_updates` and `node_and_dependents` walks order rows on each row's own revision and leave a node with several open revisions in place, listing it in `needs_change_walk: [{ node_id, changes }]` only when a revision has a step left toward the target (with a `note` naming the change walks when nothing else moved) while the rest walk; validation runs on `graphUnder(graph, change)` and `promoteInMemory` uses `withRevision`. Ship calls `shipRevision`, which rebases the node's other revisions and lists `rebased: [{ change, conflicts }]` in the result. A walk (and its dry run) foresees that rebase: before a revision ships, `simulateRow` runs `assertRevisionShipsOntoLive` (`f-territory-store`), so a revision rebased onto a newer live is Blocked in memory rather than failing halfway through the writes. A batch's duplicate check keys each item on the revision it resolves to (`revisionChangeFor`), so one revision listed once with its change omitted and once with it named is Blocked as a duplicate; an item whose change does not resolve takes no key and Blocks on its own reason. A scoped walk passes the ship gate the claims every shipping row will hold once the walk is written (`walkClaims`), in validation (`simulateWalk`) and in the write (`applyWalk`), so a file the walk moves or swaps between its nodes ships in any order, while a file two of them still claim at the end Blocks; with `skip_blocked`, nodes left behind are dropped from that map and validation reruns until it is stable. Walk order stays tier then depends_on (`orderForWalk`). A single move and a `revisions` batch are judged against live
-
-## Cleanup (0.18)
-
-`recomputeAndSync` runs the stability and Capability recompute once per move; skip_blocked walks and batch dry runs share `trialRow` on one cloned graph; `pickRevision` resolves which revision a move means, and the change hint names no change when the named one is not open.
-
-## Partial walks and batches
-
-A batch that moved some items and Blocked others adds `partial: true` and `blocked_count`, so a caller never reads a partial batch as complete; a batch dry run simulates every item on one working copy of the graph, and the change hints reuse the loaded graph.
-
-A move of a node's active slot back from `in-review` (to `in-progress`, `ready`, or `draft`) is Blocked while a stable or unstable node has a live `depends_on` / `exposes` edge to it and it is not stable, naming the dependents (ship it, or `force_unship` them).
-
-- A `scope: "change"` walk takes `nodes: [...]`: only those members of the change walk (each must be a member; others stay put). A listed node whose `depends_on` target is an unshipped member of the same change that is not listed (or not walking to the same target) is still refused by the gates.
-- A `revisions` batch no longer stops at the first Blocked: every item is tried in tier order on the graph as the earlier items left it, and the result lists `results: [{ node_id, change?, ok, line?, blocked? }]`; the call is Blocked only when no item moved.
-- Every Blocked a single-node move returns for a node that is a member of a change names the scoped walk that moves the whole change: `update_node_status({ scope: "change", change, new_status, skip_review?, skip_blocked? })`.
-
-## Tool descriptions
-
-Each tool's description says when to call it, what it does, and its key parameters, and ends with `Details: get_spec({ topic: "<tool>" })`; the full contract is the tool's SPEC §8 entry.
+- **Statuses.** Build nodes: `draft`, `ready`, `in-progress`, `ship`, `cancelled`, `deprecated`, `discard`. Bugs: `open`, `triaged`, `fixing`, `resolved`, `wontfix`. A Capability's state and `stable` / `unstable` are computed, and setting them is Blocked.
+- **Which slot moves.** On a shipped node, `change` picks the open revision; with one open revision it may be omitted; several and no `change` is Blocked, listing them. `cancelled` and `deprecated` act on live. On an unshipped node, a `change` other than its own is Blocked, and so is any `change` on a Bug.
+- **Gates.** Each move passes the rules for its target before anything is written: links and text for `ready`; no file owned by someone else for `in-progress`; for `ship`, the text, claims present, import, exclusivity, and test-presence rules on the node's files, and the decision gate. A ship with no linked tests adds a warning.
+- **First ship.** Sets `shipped_at`, computes `stable` or `unstable`, clears the node's change id, drops the checklist section and the attributed list.
+- **Revision ship.** Writes the revision over live, writes the node's log entry (`revised` with the revision's `why`, or `linked` with the edges it changed), deletes the revision, and resets the node's other open revisions, listed in `reset`.
+- **Retire.** `deprecated` and `cancelled` also delete every open revision of the node.
+- **After every move** stability and Capability states are recomputed; changed Capabilities are listed in `capabilities_recomputed`.
+- **Batch.** `revisions: [{ node_id, new_status, change? }]` is ordered Foundations, Interactions, Interfaces, then Bugs, and every item is tried on the graph as the earlier items left it. A blocked item stays put; the reply lists `results` per item, one `id: from -> to` line per move, and `partial` with `blocked_count` when only some moved. The same revision listed twice is Blocked; a batch where nothing moves is Blocked.
+- **Scoped walk.** `scope` with `new_status` (`ready`, `in-progress`, or `ship`) walks each selected node through every step up to the target, Foundations first, then by `depends_on`:
+  - `change` with `change`: every member of the change; `nodes` limits the walk to some of them.
+  - `node_and_dependents` with `node_id`: the node and the nodes that depend on or expose it, transitively, including edges an open revision adds; plans are walked too.
+  - `all_open_updates`: every node being built or holding an open revision.
+  - The whole walk is validated in memory first; a step that would be Blocked writes nothing. `skip_blocked: true` instead walks every node whose whole walk passes and lists the rest in `blocked` with the step and reason. Outside `change`, a node with several open revisions stays put and is listed in `needs_change_walk`.
+- **Dry run.** `dry_run: true` on any form returns the planned transitions and what would block, and writes nothing.
+- **Discard.** `discard` with `node_id` deletes one open revision of a shipped node with its decisions. With `scope: "change"` it deletes every open revision of the change and every never-shipped node carrying it, with their decisions, and lists files left on disk that no node claims any more. It is Blocked, writing nothing, while a node that stays has an edge to one that goes; the message names the `link_nodes` call that removes it.
+- **Hints.** A Blocked move to `ready`, `in-progress`, or `ship` of a slot that belongs to a change ends with the scoped call that moves the whole change. A Blocked reply that follows earlier writes names the files already written.
+- Every node a move writes passes the orientation gate.
+- **Force-unship.** Needs the exact confirmation `unship:<id>`. Refused unless the node is a shipped Foundation, Interaction, or Interface with no open revision and no shipped dependents, and the target (default `ready`) meets that state's link rules. It clears `shipped_at` and sets the target state.
 
 ## Acceptance Criteria
 
-- Moving a node whose file has an import violation to `in-review` or `ship` is Blocked, and the Blocked text names the fix
-- `all_open_updates` never walks a draft or ready plan; a scoped walk ships every open update in one call in dependency order, `dry_run` writes nothing, and a Blocked step writes nothing
-- A scoped walk to `ship` from `ready` is Blocked without `skip_review`; with it the result lists `skipped_review` and every node passed the in-review gate; `dry_run` lists one line per transition
-- A `scope: "change"` walk to `ship` with `skip_blocked: true` over a change whose one member has an illegal import ships the other members, leaves the blocked member's state unchanged, and lists it in `blocked` with its step and reason; without `skip_blocked` the same walk writes nothing
-- `skip_blocked` on a single or batch move is Blocked; a `skip_blocked` walk where every node is blocked writes nothing
-- `scope: "change"` walks exactly the change's open revisions; a change with none is Blocked (`has no members`)
-- A decision-worthy revision is Blocked at `in-review` with the `record_decision` call; after recording, the same move passes; a revision that is not decision-worthy moves with no decision
-- Shipping or cancelling a change's last revision drops other nodes' unopened planned entries (`cleared_planned`); no status result carries `cleared_neighbors` or `cleared_change`
-- After first ship and after promotion the live file has no Atomic Ops section; `force_unship` leaves a live file with unticked default ops that can move to `ready`
-- First ship writes `revisions: 1` and `churn: 1`; each promotion adds one; shipping a revision marked with `split_into` records `split_at`, the parts, and `churn: 0`; a reship after `force_unship` counts one more and keeps the decayed rate
-- A scoped walk over a change with three unoriented members is Blocked once, naming all three and `orient_for_work({ change })`
-- Verified via `npm test`
-
-## Attachments
-
-_None._
+- A move to `ship` of a node whose file breaks an import rule is Blocked, names the fix, and writes nothing
+- First ship sets `shipped_at` and `stable` (or `unstable` with an open Bug), and the shipped file has no checklist section and no change id
+- Shipping a revision replaces live's text, applies its edge, claim, and test deltas, adds one log entry, and removes the revision; the node's other revisions come back in `reset`
+- With two open revisions and no `change`, a move is Blocked naming both
+- A batch whose second item is blocked moves the first and third and returns `partial: true` with `blocked_count: 1`
+- A `scope: "change"` walk to `ship` moves every member in dependency order, or writes nothing when one step would be Blocked; with `skip_blocked: true` the others ship and the blocked member is listed with its step and reason
+- `dry_run: true` writes nothing on any form
+- Discarding a change with a member another node still `depends_on` is Blocked and writes nothing
+- `deprecated` on a node with open revisions deletes them
+- `force-unship` without the exact confirmation, or on a node with an open revision, is refused

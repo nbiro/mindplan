@@ -12,9 +12,7 @@ import {
   type DecisionRecord,
   type MindPlanGraph,
   type MindPlanNode,
-  type RuleVia,
 } from "../f-domain-model/types.js";
-import { inheritanceSources } from "./rules.js";
 
 /**
  * Every decision a node holds, each id once, in this order: live (section entries, then
@@ -64,8 +62,7 @@ export function supersessionIndex(graph: MindPlanGraph): Map<string, string> {
 function toEntry(
   node: MindPlanNode,
   record: DecisionRecord,
-  index: Map<string, string>,
-  inherited?: { via: RuleVia; distance: number }
+  index: Map<string, string>
 ): DecisionEntry {
   const supersededBy = index.get(record.id);
   return {
@@ -75,7 +72,6 @@ function toEntry(
     node_type: node.type,
     status: supersededBy ? "superseded" : "active",
     ...(supersededBy ? { superseded_by: supersededBy } : {}),
-    ...(inherited ?? {}),
   };
 }
 
@@ -116,27 +112,6 @@ export function slotDecisions(
   return records.map((d) => toEntry(node, d, index)).filter(keepsEntry(opts));
 }
 
-/**
- * The decisions that apply to `nodeId`, labeled with the node they came from: the same walk as
- * node rules (own, `belongs_to`, `depends_on`, and for a Bug `affects`), each node's decisions in
- * recorded order. Superseded entries are left out unless `include_superseded`.
- */
-export function resolveNodeDecisions(
-  graph: MindPlanGraph,
-  nodeId: string,
-  opts: DecisionQueryOptions = {}
-): DecisionEntry[] {
-  const index = supersessionIndex(graph);
-  const keep = keepsEntry(opts);
-  const out: DecisionEntry[] = [];
-  for (const { node, via, distance } of inheritanceSources(graph, nodeId)) {
-    for (const record of heldDecisions(node)) {
-      const entry = toEntry(node, record, index, { via, distance });
-      if (keep(entry)) out.push(entry);
-    }
-  }
-  return out;
-}
 
 /**
  * Decisions by node, change, or the whole graph. `node_id` lists that node's own decisions

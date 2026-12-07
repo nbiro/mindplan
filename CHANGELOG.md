@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.28.0 — a slimmer MindPlan
+
+**Breaking.** This release rewrites MindPlan around four goals: additive architecture, impact, understanding, and upkeep without CI. The server drops from 43 tools to 16, a node describes behavior only, and one check replaces the check modes. `SPEC.md` is rewritten; agents read it with `get_spec({ topic })`.
+
+### What changed
+
+- **Sixteen tools.** `get_project`, `get_spec`, `orient_for_work`, `get_mindplan_graph`, `search_graph`, `get_blast_radius`, `run_check`, `create_node`, `patch_node_territory`, `link_nodes`, `set_implementation_files`, `record_decision`, `open_next`, `update_node_status`, `patch_project`, `setup_project`. Each description is at most 300 characters and says when to call the tool.
+- **Behavior-only nodes.** A node's body says what it does and guarantees, never how: no file paths, functions, markup, styling, or exact copy. The sections are renamed: `## Behavior` (was `## PRD / Execution Logic`) on an Interaction, `## Contract` (was `## Shared Substrate Spec`) on a Foundation. A body has a size budget (config `shape.body_budget`, default 6,000 characters). The gates apply when a slot moves to `ready` and when it ships, so existing nodes meet them the next time they are revised.
+- **No `in-review` state.** A node ships from `in-progress`. A node waiting for review stays `in-progress`.
+- **Shipping does not wait on dependencies.** A node may ship while what it depends on or exposes is unshipped. Its Capability reads `evolving` until that ships. Infrastructure First and Behavior First are gone.
+- **Reopening is refused first.** `open_next` on a shipped node answers `Blocked: Reopen` with the advice (a new node that depends on it, or a refactor: split or invert) and the node's change log. Retry with `force: true` and a one-sentence `why`. The `reason` argument is gone.
+- **A change log per node.** Each shipped Foundation, Interaction, and Interface keeps up to 10 entries under `log/<change>.md`: `revised`, `linked`, or `touched`. It is shown in the Reopen refusal.
+- **Several revisions, no conflicts.** A node may hold one open revision per change. When live changes under a revision, it goes back to `draft` with `live_changed` naming the parts that changed; nothing is recorded as a conflict.
+- **Linking a shipped node needs a change.** `link_nodes` with `change` on a shipped source opens a draft revision that takes edges only. Planned edges are gone.
+- **Plans are invisible to the check.** Work in `draft` or `ready` neither passes nor fails anything, and a plan's claims own nothing: start the node (`in-progress`) before writing its code.
+- **One check, no modes.** `run_check` and `mindplan-mcp check` run the same check as the hooks and CI. Changed shipped code must be recorded on its node: a text fix (`reason: "text"`), a revision in progress, or a confirmation per change (`patch_node_territory({ node_id, confirm: { change, note } })`). The base branch comes from `base`, then config `base`, then the default branch, and the reply names it.
+- **MindPlan runs no tests.** It lists the relevant ones: in a node reply, in `get_blast_radius`, and in the check reply.
+- **Node rules without inheritance.** A node's rules reach the agent only with that node. The orientation gate applies only to nodes that have rules. Rule checks are `command` checks only.
+- **Checklists are optional.** No default items (`spec`, `impl`, `verify`) and no item kinds (`review`, `deploy`).
+- **Hooks instead of a merge gate.** The Claude Code plugin adds a push guard (a `git push` is refused while the check fails) to the write guard, the session-start brief, and the stop hook; the stop hook now looks at the branch diff, not only the working tree. `setup_project({ install_hook: true })` installs the write and push guards without the plugin. MindPlan installs no git hooks. The GitHub workflow is optional and runs plain `check`.
+- **Config.** New: `base` (the branches work is developed against), `shape.body_budget`. Removed: `hotspots`, `fan_out`, `fan_in`, `search`, `replies`, `tests`.
+
+### Removed
+
+- **Tools**, with what replaces them: `get_rules` (`get_project({ rules_only: true })`); `get_skill` (`get_spec({ topic: "skill:<name>" })`); `find_related_nodes`, `list_areas`, `get_node_context`, `list_decisions` (`orient_for_work`); `find_in_node`, `get_node_implementation` (`search_graph`); `unlink_nodes` (`link_nodes` with `remove`); `patch_node_rules`, `confirm_territory` (`patch_node_territory` with `rules` or `confirm`); `set_test_files` (`set_implementation_files` with `tests_add` / `tests_remove`); `discard_next`, `discard_change` (`update_node_status` with `discard`); `patch_project_description`, `patch_project_rules`, `patch_config` (`patch_project`); `upgrade_project` (`setup_project`); `export_mindplan_view`, `doctor`, `force_unship` (the CLI: `view`, `doctor`, `force-unship`). Gone without replacement: `get_drift`, `next_page`, `put_attachment`, `remove_attachment`, `resolve_conflict`, `rebase_revision`, `acknowledge_warning`.
+- **Check modes:** `merge`, `after_merge`, `run_tests`, and the CLI flags `--merge`, `--merge=strict`, and `--after-merge`.
+- **Semantic search** and its model download; ranking is by keyword. Reply paging and budgets.
+- **Hotspots, fan-in and fan-out warnings,** stability rates, `split_into`, and `keep_whole`.
+- **Attachments**, `confirmed.json`, and default checklist items.
+
+### Upgrade note
+
+- **Migration.** Every tool answers `Blocked: Version` until the graph is migrated. Ask your agent to run `setup_project`: on a graph at level 4 it migrates to level 5 and reports what it changed in `migrated.migrations`. It moves `in-review` work to `in-progress` (a Bug to `fixing`), turns planned edges into draft revisions, renames the sections, drops conflicts, default checklist items, empty attachments, `confirmed.json`, and the removed config blocks. Node text is otherwise left as it is.
+- **Leftovers.** `migrated.leftovers` lists what needs a person: attachment folders that hold real files (move them out of `mindplan/`), and rule checks that are not `command` checks (the check fails on each until it is rewritten or removed).
+- **Commit the migration on its own**, then refresh `MINDPLAN.md` from the `pointer` field. Teammates need 0.28 to use the graph.
+- **Older graphs.** A graph below level 4 (from before 0.27) must first be upgraded with `mindplan-mcp` 0.27.
+- **CI.** An installed `mindplan-merge-gate.yml` that runs `check --merge` fails on the removed flag: change its last step to `check --base "origin/${{ github.base_ref }}"`, or delete the file and call `setup_project({ ci: "github" })` again.
+
 ## 0.27.0 — a Claude Code plugin
 
 - **Claude Code plugin.** This repository is now a plugin marketplace: `/plugin marketplace add nbiro/mindplan`, then `/plugin install mindplan@mindplan`. The plugin wires three hooks: the write guard on `mindplan/**`, the brief at session start, and the check before a turn ends. It registers no MCP server (keep the project's `.mcp.json`) and pins no version: a launcher runs the project's own `mindplan-mcp` (in the worktree the session works in), and does nothing in a project without one or with a release too old for the hook. [§9.8]

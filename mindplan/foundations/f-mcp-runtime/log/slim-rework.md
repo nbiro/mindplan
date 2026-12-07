@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The runtime no longer attaches drift to replies and no longer warms a search index or model at boot.
+- Date: 2026-12-07

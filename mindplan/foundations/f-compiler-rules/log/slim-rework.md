@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The rules drop the review state, open-closed signals, planned edges, default checklist items, and conflict gates; they gain text gates, plan-invisible views, and the Start rule.
+- Date: 2026-12-07

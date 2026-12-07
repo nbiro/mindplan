@@ -2,13 +2,11 @@
 id: i-record-decision
 type: Interaction
 title: "Record a decision"
-description: "Agent records a design decision on the node it shapes, with the rejected alternatives, supersession, and keep_whole."
+description: "An agent records a design choice on the node it shapes: what was chosen, the alternatives that lost, and why. Records are append-only; a new one supersedes an old one."
 state: stable
-shipped_at: 2026-11-03T08:20:38.429Z
-revisions: 4
-churn: 3.829
+shipped_at: 2026-12-07T15:43:57.125Z
 created_at: 2026-10-31T11:58:04.384Z
-updated_at: 2026-11-07T20:06:37.173Z
+updated_at: 2026-12-07T15:43:57.125Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -19,55 +17,42 @@ depends_on:
 implements:
   - src/interactions/i-record-decision/
 tests:
-  - src/foundations/f-test-harness/change-neighbors.test.mjs
-  - src/foundations/f-test-harness/decisions.test.mjs
-  - src/foundations/f-test-harness/open-closed.test.mjs
+  - src/foundations/f-test-harness/revisions.test.mjs
 ---
 
 # Record a decision
 
 ## Purpose
 
-Records why a design was chosen over its alternatives, on the node it shapes, so the next agent reads the reasoning before reshaping it. Records are never rewritten: a changed decision is a new record that supersedes the old one. A `keep_whole` decision also tells hotspot detection the node stays one node on purpose.
+Keeps the reason a design looks the way it does next to the node it shapes, so a later agent reads it before simplifying the design back into the problem it avoided. Records are never rewritten: a changed decision is a new record that supersedes the old one.
 
 ## Actor & Trigger
 
-Agent calls `record_decision` when it chooses between viable designs, or when the decision gate or an `open_next` decision prompt asks for one.
+An agent calls `record_decision` when it chooses between viable designs, or when the decision gate asks for one before a ship.
 
-## PRD / Execution Logic
+## Behavior
 
-Intended files: `src/interactions/i-record-decision/` (`handlers.ts`, `tools.ts`).
-
-- `record_decision({ node_id, decision, alternatives, why, consequences?, supersedes?, change?, id?, keep_whole? })` appends one entry (`appendDecision`) to the node's active slot: the open next file while a shipped node evolves, else the live file. `decision`, `why`, and `consequences` are trimmed to one line; `alternatives` needs at least one non-empty item
-- `id` defaults to one generated from the decision's first words; a given id must be `d-` plus a slug and unused anywhere in the graph (an id a `supersedes` still names is taken)
-- `change` defaults to the node's open revision's change (`activeChange`), else none. It tags the decision only: the node's own change id is never written, so a decision on a shipped node with no open next records its change on the record and the node stays outside the change's members. `date` is today in UTC
-- `supersedes` must name an active decision held by the node or by a node it inherits decisions from (its Capabilities, its transitive Foundations); the old entry stays as written and becomes `superseded`
-- `keep_whole: true` writes `- Keep whole: true` on the record
-- Blocked: unknown node; inactive node; a Bug (record the decision on the node the fix shapes); empty decision or why; no alternative; a bad or taken id; an invalid change id; a `supersedes` that is unknown, already superseded, or out of reach
-- Output: `{ node_id, slot, decision, supersedes?, changed_files, state, next_state }`; never resets readiness and does not rewrite `mindplan/map.md`
-- Orientation gate on `node_id`
-
-Depends on: `f-plan-writes`, `f-compiler-rules`, `f-territory-store`, `f-graph-search`, `f-domain-model`, `f-tool-kit`.
-
-- **Decision files (0.18.0).** `record_decision` writes one `decisions/<decision-id>.md` file (in the revision folder `change` picks, else the node folder), never rewriting another; an id already used anywhere on the node is Blocked
-
-- **Cleanup (0.18).** Decision fields are flattened with the store's `oneLineValue`; no legacy-next path remains.
-
-## Tool descriptions
-
-Each tool's description says when to call it, what it does, and its key parameters, and ends with `Details: get_spec({ topic: "<tool>" })`; the full contract is the tool's SPEC §8 entry.
+- **Input:** `node_id`, `decision`, `alternatives` (at least one), `why`; optional `consequences`, `id`, `change`, `nodes`, `supersedes`.
+- Each text field is read as one line. An empty decision or why, or no non-empty alternative, is Blocked.
+- A Bug is refused, naming the nodes it affects (record the decision on the node the fix shapes). A retired node is refused.
+- **Where it lands:**
+  - with `change` naming an open revision of the node: in that revision; it moves to the node when the revision ships and is deleted with a discard;
+  - without `change`: in the node's only open revision; several open is Blocked, listing them;
+  - otherwise beside the live node. A `change` the node has no revision of only tags the record.
+- **Change tag:** the given `change`, else the revision's, else the node's own change id. The node's own change id is never written by this call.
+- **Id:** `d-` followed by a slug, unique across the graph (also against ids a `supersedes` still names). When omitted, it is generated from the decision's first words.
+- **Nodes:** other nodes the one decision shapes. Each must exist and must not be a Bug.
+- **Supersedes:** must name a recorded decision that is not already superseded and is held by this node or by a node listed in `nodes`. The old record stays as written and reads as `superseded`.
+- The record carries today's date (UTC).
+- Recording never changes a state and never resets readiness. The project rules gate and the orientation gate on the node apply.
+- **Output:** `{ node_id, slot, revision, decision, supersedes?, changed_files, state, revisions? }`, where `decision` is the stored record.
 
 ## Acceptance Criteria
 
-- `record_decision` writes a structured entry that `list_decisions` returns; on a node with an open evolution it lands in the next file only
-- Superseding marks the old decision superseded; superseding an unknown, already-superseded, or out-of-reach decision is Blocked, and so is a taken id
-- `record_decision` on a `ready` revision does not reset readiness
-- `record_decision` without `change` on a node with an open revision records under that revision's change; on a shipped node with no open next it records with no change
-- `record_decision({ change })` on a shipped node with no open next records the decision under that change and writes no change id on the node; `get_mindplan_graph({ change })` and `run_check({ change })` do not list the node
-- `keep_whole: true` is written and read back, and the node stops being a hotspot until the decision is superseded
-- A Bug is refused with the nodes it affects named
-- Verified via `npm test`
-
-## Attachments
-
-_None._
+- Each record is written once, as its own decision file, and the node reply lists it among the node's decisions.
+- On a shipped node with an open revision of the change, the record lands in that revision and moves to the node when the revision ships.
+- Superseding marks the old record superseded. Superseding an unknown, already superseded, or out-of-reach decision is Blocked, and so is a taken or malformed id.
+- A Bug is refused naming the nodes it affects; a cancelled or deprecated node is refused.
+- Recording on a `ready` slot leaves it `ready`.
+- With several open revisions and no `change`, the call is Blocked listing them.
+- `nodes` naming an unknown node or a Bug is Blocked.

@@ -25,7 +25,7 @@ Migrate MindPlan from a Interaction-centric process model to an Interaction-cent
 
 This is a breaking, unreleased-schema change: `GRAPH_VERSION` stays `1`; no consumer compat layer.
 
-## Execution Logic
+## Behavior
 
 1. Evolve Foundations (`f-domain-model`, `f-compiler-rules`, `f-territory-store`, `f-mcp-runtime`, `f-view-projection`, `f-graph-search`) via their `next` slots to the Interaction-centric taxonomy.
 2. Update dependent Interaction packages still named under `src/interactions/` (integrity check, tests, init, query/mutate/export tool ownership) so they compile against the new types — then re-model them in the self-hosted graph.

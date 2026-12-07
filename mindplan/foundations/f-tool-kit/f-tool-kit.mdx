@@ -2,54 +2,48 @@
 id: f-tool-kit
 type: Foundation
 title: "Tool kit"
-description: "Infra — what an action needs to define its MCP tools: the tool kind that drives annotations, drift, and verbose, the config shape with its version-gate and budget opt-outs, defineTool, the shared schema fragments, and the reply budget with its session cursors."
+description: "What a tool definition carries: a kind (read, write, destructive) that sets its MCP annotations, a title, a description of at most 300 characters, whether it passes the version gate, and the shared argument shapes for ids, change ids, aliases, and sections."
 state: stable
-shipped_at: 2026-11-08T17:07:34.357Z
-revisions: 4
-churn: 3.545
-churn_behavior: 1
+shipped_at: 2026-12-07T15:43:56.019Z
 created_at: 2026-10-31T11:57:22.631Z
-updated_at: 2026-11-08T17:07:34.357Z
+updated_at: 2026-12-07T15:43:56.019Z
 implements:
   - src/foundations/f-tool-kit/
 tests:
-  - src/foundations/f-test-harness/ergonomics.test.mjs
-  - src/foundations/f-test-harness/smoke.mjs
+  - src/foundations/f-test-harness/version.test.mjs
+  - src/foundations/f-test-harness/worktree-root.test.mjs
 role: infra
 ---
 
 # Tool kit
 
-Infra — what an action needs to define its MCP tools: the tool kind that drives annotations, drift, and verbose, the config shape, defineTool, and the schema fragments several actions share.
-
 ## Purpose
 
-Infra — what an action needs to define its own MCP tools, so each action owns its tool names, descriptions, and input schemas and the MCP entry point only mounts them. Before this, one Interface file held every tool definition and changed for every tool.
+Gives every Interaction that offers an MCP tool one way to define it, so the tools Interface can mount all of them alike: the same annotations for the same kind of tool, the same limits, and the same argument shapes for the same things.
 
-## Shared Substrate Spec
+## Contract
 
-Intended files: `src/foundations/f-tool-kit/` (`tool.ts`)
-
-- `ToolKind` (`read` | `write` | `destructive`) — one kind per tool drives its MCP annotations, drift, and verbose behavior (the entry point maps it)
-- `ToolConfig<Args>` — `{ kind, title, description, inputSchema, drift?, gate? }`. `gate: false` marks a tool that runs before the graph is set up or upgraded (`get_project`, `get_rules`, `get_spec`, `get_skill`, `run_check`, `setup_project`, `upgrade_project`); every other tool passes the version gate (`versionGate`, `f-graph-migrations`) before its handler, applied by the entry point
-- `ToolDef`, `defineTool(name, config, handler)` — a tool definition whose handler is typed from its input schema; each action exports `TOOLS: ToolDef[]` from its `tools.ts`
-- Schema fragments several actions share: `VERBOSE`, `NODE_ID`, `CHANGE_ID`, `CHANGE_REF`, `AREA`, `ALIASES`, `INCLUDE_INHERITED_DECISIONS`, `SECTION_READ`, and the `READINESS_HINT` sentence
-
-Depends on: none inside the graph (zod and the MCP SDK types).
-
-- **Change argument (0.18.0).** A shared `CHANGE_ARG` schema fragment (optional change id, described as: which open revision; may be omitted when the node has at most one) for every tool that reads or writes a revision
-
-- **Budget opt-out.** `ToolConfig.budget: false` marks a tool that pages itself; the envelope then never cuts its reply
-- **Reply budget (`pages.ts`).** `budgetReply(payload, budget)`: an object reply over `budget` bytes (0: off) is cloned and its largest lists are cut, largest first, to what fits, until it fits or nothing more can be cut; each cut list's rest is kept under a cursor and listed in `truncated: [{ path, shown, total, cursor }]` with a `next_page` hint. Lists under `rules`, `project_rules`, `resolved_rules`, `failures`, `changed_files` are never cut, so a reply can stay over the budget rather than hide a rule or a Blocked line. `nextPage(cursor, budget)` returns `{ path, from, items, total, next_cursor? }` (at least one item) without consuming the cursor; the store keeps the latest 64 per process; an unknown cursor is Blocked
+- **Tool kind.** Each tool declares one kind:
+  - `read`: changes nothing; mounted as read-only and idempotent;
+  - `destructive`: can remove data or edges that no undo restores;
+  - `write`: every other tool.
+  `openWorldHint` is false for all of them.
+- **Definition.** A tool has a name, a title, a description, an input schema, and a handler whose arguments are typed from that schema.
+- **Description limit.** At most 300 characters; mounting a tool with a longer one fails at startup with the tool named.
+- **Version gate opt-out.** A tool may declare that it answers before the graph is set up or migrated (`get_project`, `get_spec`, `run_check`, `setup_project` do). Every other tool passes the version gate before its handler runs.
+- **Shared argument shapes.**
+  - node id: lowercase letters, digits, `-` and `_`, starting with a letter or digit;
+  - change id: the same slug form;
+  - `change`: optional, picks the open revision of a shipped node; on a node that has not shipped it sets the node's change id;
+  - `change_ref`: a branch name or pull request URL, an empty string clears it;
+  - aliases: up to 20, each 1 to 60 characters, replacing the list, an empty list clearing it;
+  - `section`: one level-2 heading whose section alone is returned.
+  A value outside these shapes is refused before the handler runs.
 
 ## Acceptance Criteria
 
-- Every exposed action defines its tools with `defineTool` in its own `tools.ts`; the MCP entry point holds no tool schema
-- `tools/list` shows every tool with annotations from its kind; a tool with `gate: false` answers before setup and upgrade
-- Verified via `npm test` (smoke)
-
-## Attachments
-
-_Schemas, OpenAPI exports, ER diagrams, design tokens, etc. go in `attachments/`._
-
-{/* This file is MDX. MindPlan standard components (AtomicOp, AcceptanceCriteria, Attachment, StateBadge, DependsOn, BelongsTo) may be used here; see SPEC.md §6.4. */}
+- Every `read` tool is listed as read-only and idempotent, every `destructive` tool carries the destructive hint, and no tool is open-world.
+- No registered tool has a description over 300 characters.
+- On a graph that needs setup, `get_project`, `get_spec`, `run_check`, and `setup_project` answer while every other tool is `Blocked: Version`.
+- A node id or change id with an uppercase letter, a space, or a leading `-` is refused.
+- An alias list of 21 entries, or an alias of 61 characters, is refused.

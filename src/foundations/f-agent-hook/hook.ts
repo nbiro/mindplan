@@ -1,8 +1,9 @@
 /**
  * Claude Code PreToolUse hook that keeps agents' host file writes off `mindplan/**` (reads are free) — owned by
- * Foundation f-agent-hook. Installs the hook into `.claude/settings.json` (setup_project and
- * upgrade_project with `install_hook: true`), reports whether it is installed, and decides one hook
- * call for `mindplan-mcp hook pre-tool-use`. Never throws on hook input.
+ * Foundation f-agent-hook (SPEC §11.2 write guard). Installs the hook into `.claude/settings.json`
+ * (setup_project with `install_hook: true`), reports whether it is installed, and decides the write
+ * guard for `mindplan-mcp hook pre-tool-use`; the push guard is i-check-integrity's. Never throws on
+ * hook input.
  */
 
 import * as fs from "fs";
@@ -12,7 +13,7 @@ import { fileURLToPath } from "url";
 /** The command the hook runs; `--no-install` never downloads a package from a hook. */
 export const HOOK_COMMAND = "npx --no-install mindplan-mcp hook pre-tool-use";
 /** The host file tools the hook watches. */
-export const HOOK_MATCHER = "Edit|MultiEdit|Write|NotebookEdit";
+export const HOOK_MATCHER = "Edit|MultiEdit|Write|NotebookEdit|Bash|PowerShell";
 /** Project-relative settings file the hook goes into. */
 export const HOOK_SETTINGS_PATH = ".claude/settings.json";
 
@@ -44,8 +45,8 @@ const MINDPLAN_DIR = "mindplan";
 
 const WRITE_MESSAGE =
   "mindplan/ is the MindPlan graph and is written only through the MindPlan MCP tools, never host Edit/Write. " +
-  "Use patch_node_territory for a node's sections, patch_node_rules for a node's rules, patch_project_rules for the " +
-  "project rules (nodes, edges, and claims have their own tools: create_node, link_nodes, set_implementation_files).";
+  "Use patch_node_territory for a node's text and rules, patch_project for the project brief and config " +
+  "(nodes, edges, and claims have their own tools: create_node, link_nodes, set_implementation_files).";
 
 /** The host tools that write a file; the hook answers only these. */
 const WRITE_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
@@ -147,8 +148,8 @@ export function hookReply(
     hook: {
       installed: false,
       offer:
-        "Call again with install_hook: true to install a Claude Code PreToolUse hook in .claude/settings.json that denies host " +
-        "Edit/Write on mindplan/** (reads stay free) and names the MindPlan tool to use instead.",
+        "Call again with install_hook: true to add the Claude Code PreToolUse hook to .claude/settings.json: it denies host " +
+        "writes on mindplan/** and refuses a git push while the check fails. Projects with the MindPlan plugin have it already.",
     },
     changed_files: [],
   };

@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: record_decision gains nodes, drops keep_whole and inherited supersession: a decision supersedes one on its own node or a node it lists, and lands in the change's revision or beside live.
+- Date: 2026-12-07

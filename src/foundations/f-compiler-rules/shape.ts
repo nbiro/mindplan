@@ -5,16 +5,22 @@
  * docs embed all read it, so an agent can learn the shape before the first transition.
  */
 
+import * as fs from "fs";
+import * as path from "path";
 import type { FoundationRole, MindPlanNode } from "../f-domain-model/types.js";
 import { isInactiveNode, isOpenBugState, isPipelineNodeType } from "../f-domain-model/types.js";
 import { revisionFor, withRevision } from "../f-revision-model/index.js";
 import { REVISIONS_DIR, revisionRelativeFilePath } from "../f-territory-store/revisions.js";
 import {
   markdownRelativePath,
+  projectRoot,
   readMarkdown,
   splitContext,
+  splitNodeRules,
   territorySlotFilename,
 } from "../f-territory-store/store.js";
+import { bodyBudget } from "../f-source-index/config.js";
+import { claimCoversPath } from "../f-source-index/claims.js";
 
 /** Where a slot's text lives: its full file text (null when missing), its name in the node folder, and its repo path. */
 export type SlotSource = { text: string | null; file: string; relPath: string };
@@ -40,7 +46,7 @@ export function slotSource(node: MindPlanNode, slot: "current" | "next"): SlotSo
 }
 
 export type ShapedNodeType = "Foundation" | "Interaction" | "Interface" | "Bug";
-export type ShapeGate = "ready" | "in-review" | "ship" | "resolved";
+export type ShapeGate = "ready" | "ship" | "resolved";
 
 export type ShapeSectionSpec = {
   /** prose: real text, not a create_node stub; checklist: at least one Markdown checkbox. */
@@ -57,16 +63,15 @@ export type TypeShape = {
   role?: true;
 };
 
-const PIPELINE_GATES: ShapeGate[] = ["ready", "in-review", "ship"];
+const PIPELINE_GATES: ShapeGate[] = ["ready", "ship"];
 
-/** The required sections per type: the only copy. */
+/** The required sections per type (SPEC §3.2): the only copy. */
 export const TERRITORY_SHAPE: Record<ShapedNodeType, TypeShape> = {
   Foundation: {
     sections: [
       { kind: "prose", headings: ["Purpose"] },
-      { kind: "prose", headings: ["Shared Substrate Spec"] },
+      { kind: "prose", headings: ["Contract"] },
       { kind: "prose", headings: ["Acceptance Criteria"] },
-      { kind: "checklist", headings: ["Atomic Ops", "Checklist"] },
     ],
     gates: PIPELINE_GATES,
     role: true,
@@ -75,9 +80,8 @@ export const TERRITORY_SHAPE: Record<ShapedNodeType, TypeShape> = {
     sections: [
       { kind: "prose", headings: ["Purpose"] },
       { kind: "prose", headings: ["Actor & Trigger"] },
-      { kind: "prose", headings: ["PRD / Execution Logic", "Execution Logic", "PRD"] },
+      { kind: "prose", headings: ["Behavior"] },
       { kind: "prose", headings: ["Acceptance Criteria"] },
-      { kind: "checklist", headings: ["Atomic Ops"] },
     ],
     gates: PIPELINE_GATES,
   },
@@ -87,7 +91,6 @@ export const TERRITORY_SHAPE: Record<ShapedNodeType, TypeShape> = {
       { kind: "prose", headings: ["Kind"] },
       { kind: "prose", headings: ["Spec"] },
       { kind: "prose", headings: ["Acceptance Criteria"] },
-      { kind: "checklist", headings: ["Atomic Ops"] },
     ],
     gates: PIPELINE_GATES,
   },
@@ -97,7 +100,7 @@ export const TERRITORY_SHAPE: Record<ShapedNodeType, TypeShape> = {
       { kind: "prose", headings: ["Repro Steps"] },
       { kind: "checklist", headings: ["Fix Checklist"] },
     ],
-    gates: ["in-review", "resolved"],
+    gates: ["resolved"],
   },
 };
 
@@ -105,6 +108,19 @@ const FOUNDATION_ROLE_TAG = /^(Assembler|Infra|Design system|Adapter)\b/i;
 
 /** Known create_node scaffold italic stubs — leaving these unedited fails Minimum Territory Shape. */
 const SCAFFOLD_PLACEHOLDER_MARKERS = [
+  "Say what the product does here",
+  "Why the product needs this substrate",
+  "What this Foundation provides to the nodes that depend on it",
+  "Checkable statements about what dependents can rely on",
+  "The goal this behavior serves for its actor",
+  "Who starts this behavior, and what starts it",
+  "What the behavior takes in and what it gives back",
+  "What happens, in terms a stakeholder could check",
+  "Observable outcomes that prove the behavior works",
+  "Which actor enters the product here",
+  "Page, CLI, MCP, Webhook, Cron, or Script",
+  "How this entry point presents and routes",
+  "Observable outcomes for an actor using this entry point",
   "Say what the product does in this Capability",
   "Self-contained unit of behavior initiated by an actor",
   "Who initiates this Interaction and how",
@@ -195,6 +211,68 @@ function slotBody(node: MindPlanNode, slot: "current" | "next"): string {
   }
 }
 
+/** Most characters a node description may hold (SPEC §3.3). */
+export const DESCRIPTION_MAX_CHARS = 300;
+
+/** Inline code spans and link targets of a body, outside fenced code. */
+function pathCandidates(body: string): string[] {
+  const out: string[] = [];
+  let fenced = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    for (const m of line.matchAll(/`([^`\n]+)`/g)) out.push(m[1].trim());
+    for (const m of line.matchAll(/\]\(([^)\s]+)\)/g)) out.push(m[1].trim());
+  }
+  return out;
+}
+
+/** A candidate that names a file: it exists in the repository as a file, or a claim of the node covers it. */
+function namesRepoFile(candidate: string, claims: string[]): boolean {
+  const clean = candidate.replace(/^\.\//, "").replace(/[#?].*$/, "");
+  if (!clean || /\s/.test(clean) || /^[a-z]+:\/\//i.test(clean) || clean.includes("..")) return false;
+  if (!/[/.]/.test(clean)) return false;
+  if (claims.some((c) => c === clean || claimCoversPath(c, clean))) return true;
+  try {
+    return fs.statSync(path.join(projectRoot(), ...clean.split("/"))).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The text gates of SPEC §3.3 beyond the sections: the description, no file paths in the body of a
+ * Foundation, Interaction, or Interface, and the size budget (`## Rules` not counted).
+ */
+function textProblems(node: MindPlanNode, slot: "current" | "next", body: string): string[] {
+  const problems: string[] = [];
+  const title = slot === "next" && node.next ? node.next.title : node.title;
+  const description = (slot === "next" && node.next ? node.next.description : node.description).trim();
+  if (!description) problems.push("has an empty description");
+  else if (description.toLowerCase() === title.trim().toLowerCase()) problems.push("has a description that repeats the title");
+  else if (description.length > DESCRIPTION_MAX_CHARS) {
+    problems.push(`has a description of ${description.length} characters (over ${DESCRIPTION_MAX_CHARS}); move the detail into the body`);
+  }
+  if (node.type === "Bug") return problems;
+  const claims = slot === "next" && node.next ? node.next.implements ?? [] : node.implements ?? [];
+  const named = [...new Set(pathCandidates(body).filter((c) => namesRepoFile(c, claims)))];
+  if (named.length > 0) {
+    const shown = named.slice(0, 5).map((p) => `"${p}"`).join(", ");
+    problems.push(
+      `names file paths in its body (${shown}${named.length > 5 ? `, +${named.length - 5} more` : ""}); files belong in claims, the body describes behavior`
+    );
+  }
+  const budget = bodyBudget();
+  const size = splitNodeRules(body).body.trim().length;
+  if (size > budget) {
+    problems.push(`has a body of ${size} characters (over shape.body_budget ${budget}); keep implementation detail in the code`);
+  }
+  return problems;
+}
+
 function slotRole(node: MindPlanNode, slot: "current" | "next"): { role?: FoundationRole; description?: string } {
   if (slot === "next" && node.next) {
     return { role: node.next.role ?? node.role, description: node.next.description };
@@ -229,15 +307,7 @@ function shapeProblems(node: MindPlanNode, slot: "current" | "next"): ShapeProbl
   const where = `"${node.id}"/${file}`;
   const problems: ShapeProblem[] = [];
 
-  const impact = extractSection(body, "Impact");
-  if (impact !== null && sectionLooksLikeScaffold(impact)) {
-    problems.push({
-      single:
-        `${where} section "## Impact" is empty or a stub. ` +
-        `Write what this node adapted so the already-shipped contract still holds.`,
-      item: `section "## Impact" is empty or a stub`,
-    });
-  }
+  for (const p of textProblems(node, slot, body)) problems.push({ single: `${where} ${p}.`, item: p });
 
   if (shape.role && roleMissing(node, slot)) {
     problems.push({
@@ -258,7 +328,7 @@ function shapeProblems(node: MindPlanNode, slot: "current" | "next"): ShapeProbl
       problems.push({
         single:
           `${where} is missing required section "${s.heading}"${alternatives}. ` +
-          `Replace scaffold stubs before leaving draft / entering in-review / shipping.`,
+          `Write it before ready and ship.`,
         item: `missing required section "${s.heading}"${alternatives}`,
       });
     } else if (s.status === "stub" && spec.kind === "checklist") {
@@ -270,7 +340,7 @@ function shapeProblems(node: MindPlanNode, slot: "current" | "next"): ShapeProbl
       problems.push({
         single:
           `${where} section "${s.heading}" is empty or still contains create_node scaffold placeholder text. ` +
-          `Write a real contract before leaving draft / entering in-review / shipping.`,
+          `Write it before ready and ship.`,
         item: `section "${s.heading}" is empty or still holds create_node placeholder text`,
       });
     }
@@ -295,7 +365,7 @@ export function assertMinimumTerritoryShape(
   const list = problems.map((p, i) => `(${i + 1}) ${p.item}`).join("; ");
   throw shapeBlocked(
     `Minimum Territory Shape. "${node.id}"/${file} has ${problems.length} problems: ${list}. ` +
-      `Write each section before leaving draft / entering in-review / shipping.`
+      `Fix each before ready and ship: describe behavior, not files; keep the body short.`
   );
 }
 
@@ -339,30 +409,6 @@ export function shapeReport(input: MindPlanNode, change?: string): ShapeReport |
   return report;
 }
 
-/**
- * `shape: "<id>" is missing "## X" and has stub "## Y" (required before ready)` for a draft slot,
- * or a Bug before in-review; null when the shape is complete or the node is past that point.
- */
-export function shapeWarning(input: MindPlanNode, change?: string): string | null {
-  const node = viewFor(input, change);
-  const slot = activeShapeSlot(node);
-  if (!slot) return null;
-  const state = slot === "next" ? node.next!.state : node.state;
-  const isBug = node.type === "Bug";
-  if (isBug ? state === "in-review" : state !== "draft") return null;
-  const report = shapeReport(node);
-  if (!report) return null;
-  const missing = report.sections.filter((s) => s.status === "missing").map((s) => `"${s.heading}"`);
-  const stubs = report.sections.filter((s) => s.status === "stub").map((s) => `"${s.heading}"`);
-  const parts: string[] = [];
-  if (missing.length) parts.push(`is missing ${missing.join(", ")}`);
-  if (stubs.length) parts.push(`has stub ${stubs.join(", ")}`);
-  if (report.role) parts.push("has no role");
-  if (parts.length === 0) return null;
-  const label =
-    slot === "next" ? `"${node.id}" (${change !== undefined ? `revision "${change}"` : "next"})` : `"${node.id}"`;
-  return `shape: ${label} ${parts.join(" and ")} (required before ${isBug ? "in-review" : "ready"}).`;
-}
 
 /** Start and end markers around the generated table in the define-entities skill and SPEC. */
 export const SHAPE_TABLE_START = "<!-- shape-table:start -->";
@@ -386,6 +432,6 @@ export function shapeTableMarkdown(): string {
     "|---|---|---|",
     ...rows,
     "",
-    "A prose section must not be empty or hold only `create_node` placeholder text. An optional `## Impact` must not be a stub. Capabilities have no required sections. `create_node` and `orient_for_work` return `shape`: each required section marked `present`, `missing`, or `stub`.",
+    "A required section must not be empty or hold only `create_node` placeholder text. Capabilities have no required sections.",
   ].join("\n");
 }

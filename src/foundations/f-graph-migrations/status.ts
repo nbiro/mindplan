@@ -1,34 +1,27 @@
 /**
- * Graph status and the version gate — compares mindplan/version.json with the server's migration
- * level and graph format, and Blocks every gated tool (and the check) until the graph is set up or
- * upgraded. Owned by Foundation f-graph-migrations (decision d-block-on-pending-migration).
+ * Graph status and the version gate (SPEC §1.3) — compares mindplan/version.json with the server's
+ * migration level and graph format, and Blocks every gated tool (and the check) until the graph is
+ * set up or migrated. Owned by Foundation f-graph-migrations.
  */
 
 import * as fs from "fs";
-import * as path from "path";
-import { GRAPH_VERSION, isMirrorState, isPipelineNodeType } from "../f-domain-model/types.js";
-import { listNodeFolders, liveMdxFilename, mindplanRoot, parseFrontmatter, projectRoot } from "../f-territory-store/store.js";
-import {
-  VERSION_RELATIVE_PATH,
-  packageVersion,
-  readProjectVersion,
-  writeProjectVersion,
-} from "../f-territory-store/version.js";
-import { legacyNextFile, legacyNextFilename } from "./legacy-next.js";
-import { LEGACY_CAPABILITY_DIR, MIGRATION_LEVEL, hasLegacyCapabilityFolders } from "./migrations.js";
+import { GRAPH_VERSION } from "../f-domain-model/types.js";
+import { listNodeFolders, mindplanRoot, projectRoot } from "../f-territory-store/store.js";
+import { VERSION_RELATIVE_PATH, packageVersion, readProjectVersion, writeProjectVersion } from "../f-territory-store/version.js";
+import { MIGRATION_FROM, MIGRATION_LEVEL } from "./migrations.js";
 
 export type GraphState = "setup" | "upgrade" | "server-behind" | "current";
 
 export type GraphStatus = {
   state: GraphState;
-  /** The stamp's migration level (0 when missing, unreadable, or written before levels). */
+  /** The stamp's migration level (0 when missing or unreadable). */
   level: number;
   /** The level this server migrates to. */
   required: number;
   /** One sentence naming the fix; absent when current. */
   warning?: string;
-  /** The MCP tool that fixes it, when one does. */
-  call?: "setup_project" | "upgrade_project";
+  /** True when `setup_project` can migrate this graph (level `MIGRATION_FROM` or above). */
+  migratable?: boolean;
 };
 
 /** Writes the stamp for a graph at this server's level and returns its repo-relative path. */
@@ -36,38 +29,12 @@ export function stampGraph(): string {
   return writeProjectVersion({ package: packageVersion(), graph: GRAPH_VERSION, migrations: MIGRATION_LEVEL });
 }
 
-/** True when mindplan/ holds no node folder at all, whatever its files are named (journeys/ included). */
 function graphIsEmpty(): boolean {
   try {
-    if (listNodeFolders(projectRoot()).length > 0) return false;
-    const legacy = path.join(mindplanRoot(), LEGACY_CAPABILITY_DIR);
-    return !fs.existsSync(legacy) || !fs.readdirSync(legacy, { withFileTypes: true }).some((e) => e.isDirectory());
+    return listNodeFolders(projectRoot()).length === 0;
   } catch {
     return false;
   }
-}
-
-/**
- * Repo-relative path of the first legacy `<id>.next.mdx` evolution beside a Foundation,
- * Interaction, or Interface live file (the files the level-4 `moveNextToRevisions` moves into
- * `revisions/<change>/`), or null. A `state: mirror` leftover is no evolution and is skipped (the
- * mirror migration removes it, and the store never read it). Never throws.
- */
-function firstLegacyNextFile(): string | null {
-  try {
-    for (const folder of listNodeFolders(projectRoot())) {
-      if (!isPipelineNodeType(folder.type)) continue;
-      if (!fs.existsSync(path.join(folder.abs, liveMdxFilename(folder.id)))) continue;
-      const nextFile = legacyNextFile(folder.abs, folder.id);
-      if (!fs.existsSync(nextFile) || !fs.statSync(nextFile).isFile()) continue;
-      const state = parseFrontmatter(fs.readFileSync(nextFile, "utf-8"))?.scalars.state;
-      if (state !== undefined && isMirrorState(state)) continue;
-      return `${folder.rel}/${legacyNextFilename(folder.id)}`;
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 /** Where this project's graph stands against the running server. Never throws. */
@@ -77,9 +44,7 @@ export function graphStatus(): GraphStatus {
     state: "setup",
     level: 0,
     required,
-    call: "setup_project",
-    warning:
-      "This project has no MindPlan graph (mindplan/). Call setup_project to create it, then follow the guide it returns.",
+    warning: "This project has no MindPlan graph (mindplan/). Call setup_project to create it, then follow the guide it returns.",
   };
   if (!fs.existsSync(mindplanRoot())) return setup;
   let stamp: ReturnType<typeof readProjectVersion>;
@@ -88,8 +53,6 @@ export function graphStatus(): GraphStatus {
   } catch {
     stamp = "invalid";
   }
-  // No stamp and no node yet: the empty folders a 0.12 server created at boot, or a setup that
-  // stopped before its stamp. Setting up again keeps what is there and writes the rest.
   if (stamp === null && graphIsEmpty()) return setup;
   if (stamp !== null && stamp !== "invalid" && (stamp.graph > GRAPH_VERSION || stamp.migrations > required)) {
     return {
@@ -97,33 +60,11 @@ export function graphStatus(): GraphStatus {
       level: stamp.migrations,
       required,
       warning:
-        `This graph was upgraded by mindplan-mcp ${stamp.package} (migration level ${stamp.migrations}), newer than this server ` +
-        `${packageVersion()} (level ${required}). Upgrade mindplan-mcp (npm install -D mindplan-mcp@${stamp.package}, or point npx at it) before using the graph.`,
+        `This graph was migrated by mindplan-mcp ${stamp.package} (migration level ${stamp.migrations}), newer than this server ` +
+        `${packageVersion()} (level ${required}). Install mindplan-mcp@${stamp.package} before using the graph.`,
     };
   }
   const level = stamp !== null && stamp !== "invalid" ? stamp.migrations : 0;
-  const stampCurrent = stamp !== null && stamp !== "invalid" && stamp.graph >= GRAPH_VERSION && level >= required;
-  // A branch from before level 3 can merge a node into journeys/ after the stamp says 3.
-  if (stampCurrent && hasLegacyCapabilityFolders()) {
-    return {
-      state: "upgrade",
-      level,
-      required,
-      call: "upgrade_project",
-      warning: `This graph needs an upgrade: mindplan/${LEGACY_CAPABILITY_DIR}/ still holds a node folder, and mindplan-mcp ${packageVersion()} reads Capabilities only from mindplan/capabilities/. Call upgrade_project, then commit the upgrade on its own.`,
-    };
-  }
-  // A branch from before level 4 can merge a legacy next file in after the stamp says 4.
-  const legacyNext = stampCurrent ? firstLegacyNextFile() : null;
-  if (legacyNext !== null) {
-    return {
-      state: "upgrade",
-      level,
-      required,
-      call: "upgrade_project",
-      warning: `This graph needs an upgrade: ${legacyNext} is an evolution file from before revisions/<change>/, and mindplan-mcp ${packageVersion()} reads open revisions only from revisions/. Call upgrade_project to move it, then commit the upgrade on its own.`,
-    };
-  }
   if (stamp === null || stamp === "invalid" || stamp.graph < GRAPH_VERSION || level < required) {
     const why =
       stamp === null
@@ -131,21 +72,29 @@ export function graphStatus(): GraphStatus {
         : stamp === "invalid"
           ? `${VERSION_RELATIVE_PATH} is unreadable`
           : `the graph is at migration level ${level}`;
+    if (stamp !== null && stamp !== "invalid" && level >= MIGRATION_FROM) {
+      return {
+        state: "upgrade",
+        level,
+        required,
+        migratable: true,
+        warning: `This graph needs a migration: ${why}, and mindplan-mcp ${packageVersion()} needs level ${required}. Call setup_project, then commit the migration on its own.`,
+      };
+    }
     return {
       state: "upgrade",
       level,
       required,
-      call: "upgrade_project",
-      warning: `This graph needs an upgrade: ${why}, and mindplan-mcp ${packageVersion()} needs level ${required}. Call upgrade_project, then commit the upgrade on its own.`,
+      migratable: false,
+      warning:
+        `This graph predates this release: ${why}. Run mindplan-mcp 0.27 once (its upgrade_project brings the graph to level ${MIGRATION_FROM}), ` +
+        `commit, then call setup_project with this release.`,
     };
   }
   return { state: "current", level, required };
 }
 
-/**
- * Throws `Blocked: Version — …` unless the graph is current. Off with MINDPLAN_VERSION_GATE=off
- * (test fixtures that build a graph without a stamp), like MINDPLAN_ORIENT_GATE.
- */
+/** Throws `Blocked: Version — …` unless the graph is current. Off with MINDPLAN_VERSION_GATE=off. */
 export function versionGate(): void {
   if (process.env.MINDPLAN_VERSION_GATE === "off") return;
   const status = graphStatus();

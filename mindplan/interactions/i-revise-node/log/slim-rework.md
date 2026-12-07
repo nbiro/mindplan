@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: open_next refuses the first reopen with the node's dependents and change log, opens a draft revision only on a forced retry with why; reasons, hotspots, discard tools are gone.
+- Date: 2026-12-07

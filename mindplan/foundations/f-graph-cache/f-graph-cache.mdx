@@ -5,9 +5,6 @@ title: "Graph cache"
 description: "Adapter — keeps parsed node records in memory and in .mindplan-cache/graph.db, and decides per node folder whether a record can be reused, from git (clean at the current tree) or from file stamps and hashes, so a load re-parses only changed files."
 state: stable
 shipped_at: 2026-11-08T06:29:42.211Z
-revisions: 3
-churn: 2.634
-churn_behavior: 1
 created_at: 2026-10-26T07:49:32.173Z
 updated_at: 2026-11-08T06:29:42.211Z
 depends_on:
@@ -15,10 +12,10 @@ depends_on:
   - f-source-index
 implements:
   - src/foundations/f-graph-cache/
+role: adapter
 tests:
   - src/foundations/f-test-harness/graph-cache.test.mjs
   - src/foundations/f-test-harness/transient-io.test.mjs
-role: adapter
 ---
 
 # Graph cache
@@ -27,7 +24,7 @@ role: adapter
 
 Adapter — keep parsed node records so a graph load re-parses only the node folders that may have changed, while returning exactly what parsing every file would. A record is reused without touching its files only when git vouches that its folder is clean and unchanged since the record was parsed: a cache that serves one stale record makes every tool wrong, so every other record is checked against its files.
 
-## Shared Substrate Spec
+## Contract
 
 Intended files: `src/foundations/f-graph-cache/`
 
@@ -73,6 +70,3 @@ Intended files: `src/foundations/f-graph-cache/`
 - At 1,500 nodes a warm load costs under half an uncached one; at 10,000 nodes (Windows) a warm load takes about 0.4 s with git and 1.1 s by stamps, against 9.4 s uncached, and a cold load about 30% more than uncached
 - Verified via `npm test` on Node 24 and Node 22.13
 
-## Attachments
-
-_None._

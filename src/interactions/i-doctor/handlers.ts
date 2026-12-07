@@ -16,7 +16,6 @@ import {
 import { packageVersion } from "../../foundations/f-territory-store/version.js";
 import { serverStartedAt } from "../../foundations/f-mcp-runtime/started.js";
 import { DB_FILENAME } from "../../foundations/f-graph-cache/cache.js";
-import { INDEX_FILENAME } from "../../foundations/f-search-index/index-db.js";
 import { cacheDir } from "../../foundations/f-source-index/root-scope.js";
 
 export type DoctorReport = {
@@ -29,7 +28,7 @@ export type DoctorReport = {
   /** That load read at least one node folder and every node came from the graph cache (no folder re-parsed). */
   cache_hit: boolean;
   load_error?: string;
-  cache: { graph: boolean; search: boolean };
+  cache: { graph: boolean };
   started_at: string;
   uptime_s: number;
 };
@@ -45,7 +44,6 @@ export function doctor(): DoctorReport {
   const status = graphStatus();
   const cache = {
     graph: fs.existsSync(path.join(cacheDir(root), DB_FILENAME)),
-    search: fs.existsSync(path.join(cacheDir(root), INDEX_FILENAME)),
   };
   let loadMs = 0;
   let cacheHit = false;

@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The installed settings hook also matches shell tools so the push guard runs through it, and the deny reason and install offer name the consolidated tools.
+- Date: 2026-12-07

@@ -3,12 +3,10 @@ id: f-search-index
 type: Foundation
 title: "Search index"
 description: "Adapter — the derived search cache in .mindplan-cache/index.db (node:sqlite): node rows, an FTS5 keyword index, one normalized embedding vector per node from a local transformers.js model, and edges; synced incrementally from the graph, rebuilt when its schema or model changes, and safe to delete."
-state: stable
+state: deprecated
 shipped_at: 2026-11-07T21:11:41.552Z
-revisions: 2
-churn: 1.743
 created_at: 2026-10-25T21:51:39.591Z
-updated_at: 2026-11-07T21:11:41.552Z
+updated_at: 2026-12-07T15:34:05.415Z
 depends_on:
   - f-source-index
 implements:
@@ -25,7 +23,7 @@ role: adapter
 
 Adapter — the derived search cache and the local embedding model behind `find_related_nodes` and `orient_for_work`. The `<id>.mdx` files stay the only source of truth: this cache is rebuilt from them, re-synced on every search, and safe to delete, so git branches, PR diffs, and merges keep describing the plan. A tool call never waits on the model download or on a full re-embed; until the model is ready, or when it cannot load, search is keyword-only and never errors.
 
-## Shared Substrate Spec
+## Contract
 
 Package: `src/foundations/f-search-index/`
 
@@ -80,6 +78,3 @@ Depends on: `f-source-index` (the `search` settings in `mindplan/config.json`).
 - On 1,000 nodes: an incremental update after one write is under 200 ms and a search under 50 ms; a cold index with the real model is under a minute
 - Verified via `npm test` (`search-index.test.mjs`, `search-eval.test.mjs`)
 
-## Attachments
-
-_None._

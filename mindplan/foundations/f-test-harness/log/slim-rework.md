@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The suite is rebuilt around shared helpers that drive the built server, CLI, and hooks in scratch git projects; the old per-feature suites are gone.
+- Date: 2026-12-07

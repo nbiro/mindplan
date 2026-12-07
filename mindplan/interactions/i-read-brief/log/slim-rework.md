@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: get_rules is gone: get_project takes rules_only; get_spec serves skills via skill:<name> and topics by stable id; the session brief is capped and cut rules-last.
+- Date: 2026-12-07

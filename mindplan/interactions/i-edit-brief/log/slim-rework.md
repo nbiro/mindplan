@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: patch_project replaces the separate description, rules, and config tools; config settles to sources, exclude, base, decisions, shape, and rule_checks; rule checks are command checks only.
+- Date: 2026-12-07

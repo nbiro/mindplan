@@ -51,21 +51,20 @@ import {
   writeRevisionScalars,
 } from "../../foundations/f-territory-store/revisions.js";
 import type { EdgeDelta } from "../../foundations/f-domain-model/types.js";
-import { findImportViolationsForClaim } from "../../foundations/f-compiler-rules/integrity.js";
+import { claimConflicts, findImportViolationsForClaim } from "../../foundations/f-compiler-rules/integrity.js";
 import * as fs from "fs";
 import * as path from "path";
 import {
   revisionReadinessResult,
   changedFiles,
+  assertRevisionTakesText,
   gateWrite,
-  gateWriteOrOrient,
   shippedChangeBlocked,
   mutationTail,
   readinessFields,
   readinessResult,
   refreshPersistedMap,
   territoryPath,
-  withChangeCleanup,
 } from "../../foundations/f-plan-writes/writes.js";
 
 /**
@@ -259,18 +258,32 @@ function validateAttributed(graph: MindPlanGraph, node: MindPlanNode, entries: s
 }
 
 /**
- * Replace the implements list for a pipeline node on the appropriate slot.
- * A shipped node with no open next writes its live slot in place, additive only.
+ * set_implementation_files (SPEC §9.4): a node's claims (`add`, `remove`, `files` with `replace`,
+ * `attributed`) and its linked tests (`tests_add`, `tests_remove`). A shipped node with no open
+ * revision may only add claims in place in a folder it dominates.
  */
-export function setImplementationFiles(args: SetImplementationArgs): Record<string, unknown> {
-  // A node not yet oriented on is oriented by this write (its rules ride on the reply).
-  const finish = gateWriteOrOrient(null, [args.node_id], "set_implementation_files");
-  // A change id moved off a revision may leave its old change with no revisions.
-  return finish(
-    args.change === undefined
-      ? writeImplementationFiles(args)
-      : withChangeCleanup(() => writeImplementationFiles(args))
-  );
+export function setImplementationFiles(args: SetImplementationArgs & { tests_add?: string[]; tests_remove?: string[] }): Record<string, unknown> {
+  gateWrite(null, [args.node_id], "set_implementation_files");
+  const { tests_add, tests_remove, ...claims } = args;
+  const testsAsked = Boolean(tests_add?.length || tests_remove?.length);
+  const claimsAsked =
+    claims.add !== undefined || claims.remove !== undefined || claims.files !== undefined || claims.attributed !== undefined;
+  if (!testsAsked && !claimsAsked) {
+    throw blocked("set_implementation_files needs add, remove, files with replace: true, attributed, tests_add, or tests_remove.");
+  }
+  const claimResult = claimsAsked ? writeImplementationFiles(claims) : null;
+  const testResult = testsAsked
+    ? writeTestFiles({ node_id: args.node_id, add: tests_add, remove: tests_remove, change: args.change })
+    : null;
+  return {
+    ...(testResult ?? {}),
+    ...(claimResult ?? {}),
+    ...(testResult ? { tests: testResult.tests } : {}),
+    changed_files: changedFiles([
+      ...(((claimResult?.changed_files as string[]) ?? [])),
+      ...(((testResult?.changed_files as string[]) ?? [])),
+    ]),
+  };
 }
 
 function writeImplementationFiles(args: SetImplementationArgs): Record<string, unknown> {
@@ -300,7 +313,9 @@ function writeImplementationFiles(args: SetImplementationArgs): Record<string, u
         );
       }
     } else {
-      return writeRevisionClaims(graph, node, resolveRevisionChange(node, args.change)!, edit, args);
+      const change = resolveRevisionChange(node, args.change)!;
+      assertRevisionTakesText(node, change, "set_implementation_files");
+      return writeRevisionClaims(graph, node, change, edit, args);
     }
   }
   const retired = node.state === "cancelled" || node.state === "deprecated";
@@ -374,15 +389,13 @@ function writeImplementationFiles(args: SetImplementationArgs): Record<string, u
     }
   }
 
-  const buckets = buildOwnershipIndex(graph);
-  for (const f of expandClaims(normalized)) {
-    const other = exclusiveOwner(buckets, f);
-    if (other && other !== node.id) {
-      throw blocked(`implements conflict: "${f}" is already claimed by "${other}".`);
-    }
+  const thisChange = node.shipped_at ? null : node.change ?? null;
+  const clash = retired ? [] : claimConflicts(graph, projectRoot(), node.id, expandClaims(normalized), thisChange);
+  if (clash.length > 0) {
+    throw blocked(`implements conflict: "${clash[0].file}" is already claimed by "${clash[0].owner}".`);
   }
 
-  const claimWrite = writeImplementsFrontmatter(node, normalized, slot, addedInPlace);
+  const claimWrite = writeImplementsFrontmatter(node, normalized, slot);
   const attributedWrite = attributed ? writeAttributedFrontmatter(node, attributed, slot) : null;
   refreshPersistedMap();
   const pathWritten = territoryPath(node, slot);
@@ -413,21 +426,11 @@ function writeImplementationFiles(args: SetImplementationArgs): Record<string, u
     implements: normalized,
     ...(attributed ? { attributed } : {}),
     ...(inPlace ? { added_in_place: addedInPlace } : {}),
-    ...(addedInPlace.length
-      ? {
-          hint:
-            `Claimed in place without a revision. Name each new path in "${node.id}"'s body ` +
-            `with patch_node_territory; run_check warns until it does.`,
-        }
-      : {}),
     ...(folderClaims.length ? { folder_claims: folderClaims } : {}),
     ...(importViolations.length ? { import_violations: importViolations } : {}),
     ...readinessFields(readiness.reset),
-    changed_files: changedFiles(
-      [pathWritten, ...readiness.files],
-      true
-    ),
-    ...mutationTail(loadGraph(), node.id, args.verbose),
+    changed_files: changedFiles([pathWritten, ...readiness.files]),
+    ...mutationTail(loadGraph(), node.id),
   };
 }
 
@@ -448,13 +451,9 @@ function writeRevisionClaims(
   const current = applyDelta(live, revision.implements);
   const normalized = edit ? applyListEdit(current, edit, "implements") : current;
   const attributed = args.attributed !== undefined ? validateAttributed(graph, node, args.attributed, normalized) : undefined;
-  // Exclusivity per change, as the check judges it: live plus this change's revisions.
-  const buckets = buildOwnershipIndex(graph);
-  for (const f of expandClaims(normalized)) {
-    const other = ownerUnder(buckets, f, change, node.id);
-    if (other) {
-      throw blocked(`implements conflict: "${f}" is already claimed by "${other}" under change "${change}".`);
-    }
+  const clash = claimConflicts(graph, projectRoot(), node.id, expandClaims(normalized), change);
+  if (clash.length > 0) {
+    throw blocked(`implements conflict: "${clash[0].file}" is already claimed by "${clash[0].owner}" under change "${change}".`);
   }
   const paths: string[] = [];
   let contract = false;
@@ -492,8 +491,8 @@ function writeRevisionClaims(
     ...(folderClaims.length ? { folder_claims: folderClaims } : {}),
     ...(importViolations.length ? { import_violations: importViolations } : {}),
     ...(readiness.reset ? { readiness_reset: readiness.reset } : {}),
-    changed_files: changedFiles([...paths, ...readiness.files], paths.length > 0),
-    ...mutationTail(written, node.id, args.verbose),
+    changed_files: changedFiles([...paths, ...readiness.files]),
+    ...mutationTail(written, node.id),
   };
 }
 
@@ -510,20 +509,7 @@ type SetTestFilesArgs = {
   change?: string;
 };
 
-/**
- * Change a node's linked test files (add / remove, or the whole list with `replace`). Test links
- * are evidence, not contract: without `change` the edit goes to the live list, in place, whatever
- * revisions are open (no `open_next`); with `change` on a shipped node with open revisions it is an
- * add/remove delta on that revision, applied when it ships; on a pre-ship node `change` sets its
- * change id. Readiness is never reset.
- */
-export function setTestFiles(args: SetTestFilesArgs): Record<string, unknown> {
-  gateWrite(null, [args.node_id], "set_test_files");
-  // A change id moved off a revision may leave its old change with no revisions.
-  return args.change === undefined
-    ? writeTestFiles(args)
-    : withChangeCleanup(() => writeTestFiles(args));
-}
+/** Linked tests are written by set_implementation_files (tests_add / tests_remove). */
 
 function writeTestFiles(args: SetTestFilesArgs): Record<string, unknown> {
   validateChangeInput({ change: args.change });
@@ -547,7 +533,7 @@ function writeTestFiles(args: SetTestFilesArgs): Record<string, unknown> {
       tests: requested,
       tests_delta: revisionFor(node, change)?.tests ?? delta,
       changed_files: changedFiles(files),
-      ...mutationTail(loadGraph(), node.id, args.verbose),
+      ...mutationTail(loadGraph(), node.id),
     };
   }
   // Only a revision carries a change id; a shipped node with no open next is edited in place.
@@ -564,6 +550,6 @@ function writeTestFiles(args: SetTestFilesArgs): Record<string, unknown> {
     node_id: node.id,
     tests: node.tests ?? [],
     changed_files: changedFiles([...testsWrite.paths, ...changeFiles]),
-    ...mutationTail(loadGraph(), node.id, args.verbose),
+    ...mutationTail(loadGraph(), node.id),
   };
 }

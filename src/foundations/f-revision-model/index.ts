@@ -12,12 +12,13 @@ export {
   pickRevision,
   resolveRevisionChange,
   revisionFor,
-  splitPartLinked,
-  splitParts,
   withRevision,
 } from "./revision.js";
 export {
-  conflictLabel,
+  baseOf,
+  edgesHash,
+  implementsHash,
+  liveChangedParts,
   rebase,
   scalarHashes,
   sectionHashes,

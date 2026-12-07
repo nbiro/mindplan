@@ -3,7 +3,6 @@
  * Every violation throws an Error whose message starts with "Blocked: ".
  */
 
-import { serverClosedItems } from "./auto-items.js";
 import type {
   BugState,
   EdgeType,
@@ -35,8 +34,6 @@ import {
   claimEntryExists,
   expandClaims,
 } from "../f-source-index/claims.js";
-import { listResolvedImports } from "../f-source-index/imports.js";
-import { parseChecklistItems, type ChecklistItem } from "../f-territory-store/checklist.js";
 import { countCheckboxesInText } from "../f-territory-store/store.js";
 import {
   graphUnder,
@@ -46,13 +43,7 @@ import {
   withRevision,
 } from "../f-revision-model/index.js";
 import { assertMinimumTerritoryShape, slotSource } from "./shape.js";
-import { buildItemsTickedIn, dependencyGate } from "./checklist-gates.js";
 
-export { openHumanItems, type OpenHumanItem } from "./checklist-gates.js";
-
-/** How a dependency stops holding up its dependents' ship. */
-const DEPENDENCY_READY =
-  "A dependency counts once stable, or in-review with at least one checklist item, every build item ticked, and its own dependencies counting the same way.";
 
 export function blocked(message: string): Error {
   return new Error(`Blocked: ${message}`);
@@ -65,12 +56,7 @@ function runMinimumTerritoryShape(
   newStatus: string,
   slot: "current" | "next" = "current"
 ): void {
-  if (
-    newStatus === "ready" ||
-    newStatus === "in-review" ||
-    newStatus === SHIP_TRANSITION ||
-    newStatus === "resolved"
-  ) {
+  if (newStatus === "ready" || newStatus === SHIP_TRANSITION || newStatus === "resolved") {
     assertMinimumTerritoryShape(node, slot);
   }
 }
@@ -92,6 +78,41 @@ export function liveGraph(graph: MindPlanGraph): MindPlanGraph {
       if (!nextIsRevisionView(n)) return n;
       const copy = { ...n };
       delete copy.next;
+      return copy;
+    }),
+  };
+}
+
+/**
+ * The graph the check and the gates judge (SPEC §8.1): plans are invisible. A Foundation,
+ * Interaction, or Interface that has not shipped and is `draft` or `ready` keeps its node and edges
+ * but loses its claims, attributed files, and linked tests (they own nothing); a revision in `draft`
+ * or `ready` (stale ones included) is dropped. Nodes in `keep` are left as they are: the slots a
+ * call is moving, judged on what they will be. The input is never mutated.
+ */
+export function checkView(graph: MindPlanGraph, keep: Iterable<string> = []): MindPlanGraph {
+  const kept = new Set(keep);
+  const plan = (state: string) => state === "draft" || state === "ready";
+  return {
+    ...graph,
+    nodes: graph.nodes.map((n) => {
+      if (kept.has(n.id) || !isPipelineNodeType(n.type)) return n;
+      if (!n.shipped_at) {
+        if (!plan(n.state)) return n;
+        const copy = { ...n };
+        delete copy.implements;
+        delete copy.attributed;
+        delete copy.tests;
+        return copy;
+      }
+      const revisions = n.open_revisions ?? [];
+      const building = revisions.filter((r) => r.state === "in-progress" && r.live_changed.length === 0);
+      if (building.length === revisions.length) return n;
+      const copy = { ...n };
+      if (building.length > 0) copy.open_revisions = building;
+      else delete copy.open_revisions;
+      delete copy.next;
+      if (building.length === 1) copy.next = withRevision(copy, building[0].change).next;
       return copy;
     }),
   };
@@ -186,12 +207,13 @@ export function openBugsAffecting(graph: MindPlanGraph, targetId: string): MindP
     .filter((n) => n.type === "Bug" && isOpenBugState(n.state));
 }
 
-/** Nodes with a direct depends_on edge pointing at targetId. */
+/** The edges that make their source a dependent of their target (SPEC §2.4). */
+const DEPENDENT_EDGE_TYPES = new Set<string>(["depends_on", "exposes", "mounts"]);
+
+/** Nodes with a direct depends_on, exposes, or mounts edge pointing at targetId. */
 export function dependentsOf(graph: MindPlanGraph, targetId: string): MindPlanNode[] {
-  return graph.edges
-    .filter((e) => e.type === "depends_on" && e.target === targetId)
-    .map((e) => findNode(graph, e.source))
-    .sort((a, b) => a.id.localeCompare(b.id));
+  const ids = new Set(graph.edges.filter((e) => DEPENDENT_EDGE_TYPES.has(e.type) && e.target === targetId).map((e) => e.source));
+  return [...ids].map((id) => findNode(graph, id)).sort((a, b) => a.id.localeCompare(b.id));
 }
 
 export function computeProductionState(
@@ -210,15 +232,11 @@ function runCompletionCheck(
   if (source.text === null) {
     throw blocked(`${slot} file not found for node "${node.id}" (expected at ${source.relPath}).`);
   }
-  // spec and impl close at ship, verify once the node's linked tests passed (auto-items).
-  const closed = serverClosedItems(source.text, node.id);
-  const unchecked = countCheckboxesInText(source.text).unchecked - closed.length;
-  const file = source.file;
+  const unchecked = countCheckboxesInText(source.text).unchecked;
   if (unchecked > 0) {
-    const verify = parseChecklistItems(source.text).some((i) => i.id === "verify" && !i.checked && !closed.some((c) => c.line === i.line));
     throw blocked(
-      `Completion Check. ${unchecked} unchecked checkbox(es) remain in ${node.id}/${file}. All [ ] items must be [x] before moving to "${targetLabel}"` +
-        ` (spec and impl close at ship${verify ? `; verify closes once run_check({ run_tests: true, nodes: ["${node.id}"] }) passes, or tick it with a note` : ""}).`
+      `Completion Check. ${unchecked} open checklist item(s) remain in ${node.id}/${source.file}. ` +
+        `Tick each before "${targetLabel}", or close it with a note or "not applicable" and a reason.`
     );
   }
 }
@@ -239,7 +257,7 @@ export function assertPipelineTerritoryScalarsEditable(
   if (slot === "next") {
     if (!node.next) {
       throw blocked(
-        `cannot edit ${field} on next: "${node.id}" has no open revision. Open one with open_next({ node_id: "${node.id}", change, reason }).`
+        `cannot edit ${field} on next: "${node.id}" has no open revision. Open one with open_next({ node_id: "${node.id}", change }).`
       );
     }
     return;
@@ -249,7 +267,7 @@ export function assertPipelineTerritoryScalarsEditable(
       `${field} cannot be changed on ${node.type} "${node.id}" (${node.state}). ` +
         (node.state === "cancelled"
           ? `Cancelled ${node.type}s are terminal.`
-          : "Use open_next for material scope changes on live work.")
+          : `Use open_next for a behavior change, or reason: "text" for a wording fix.`)
     );
   }
   if (!(PRE_SHIP_STATES as readonly string[]).includes(node.state)) {
@@ -260,14 +278,6 @@ export function assertPipelineTerritoryScalarsEditable(
   }
 }
 
-/** @deprecated Use assertPipelineTerritoryScalarsEditable */
-export function assertWorkflowTerritoryScalarsEditable(
-  node: MindPlanNode,
-  field: "title" | "description",
-  slot: "current" | "next" = "current"
-): void {
-  assertPipelineTerritoryScalarsEditable(node, field, slot);
-}
 
 /**
  * Active-slot implements must be non-empty and every entry must exist on disk
@@ -284,7 +294,7 @@ export function assertImplementsForReviewOrShip(
   if (entries.length === 0) {
     throw blocked(
       `Implements required. "${node.id}" ${slot === "next" ? "next " : ""}must declare a non-empty ` +
-        `implements list via set_implementation_files before in-review / ship.`
+        `implements list via set_implementation_files before ship.`
     );
   }
   const missing: string[] = [];
@@ -304,9 +314,7 @@ function runImplementsGate(
   newStatus: string,
   slot: "current" | "next" = "current"
 ): void {
-  if (newStatus === "in-review" || newStatus === SHIP_TRANSITION) {
-    assertImplementsForReviewOrShip(node, slot);
-  }
+  if (newStatus === SHIP_TRANSITION) assertImplementsForReviewOrShip(node, slot);
 }
 
 /**
@@ -636,45 +644,29 @@ export function assertEffectiveDependsOnAcyclic(graph: MindPlanGraph): void {
 }
 
 /**
- * Validates open_next preconditions (Rule 9). With `change`, a shipped node may hold several open
- * revisions: only a second revision of the same change is
- * Blocked. Without `change` (legacy callers), any open evolution Blocks.
+ * `open_next` on `node` under `change`: the node is a shipped Foundation, Interaction, or Interface
+ * and has no open revision of `change`, or only one that linking opened (no `why`, SPEC §4.5).
  */
-export function validateOpenNext(node: MindPlanNode, change?: string): void {
+export function validateOpenNext(node: MindPlanNode, change: string): void {
   if (!isPipelineNodeType(node.type)) {
     throw blocked(`only Foundations, Interactions, and Interfaces open revisions. Got ${node.type} "${node.id}".`);
   }
   if (node.state !== "stable" && node.state !== "unstable") {
     throw blocked(
-      `only shipped Foundations/Interactions/Interfaces (stable or unstable) open revisions. "${node.id}" is currently "${node.state}".`
+      `only shipped Foundations, Interactions, and Interfaces open revisions. "${node.id}" is "${node.state}": edit it directly.`
     );
   }
-  if (change !== undefined) {
-    const open = revisionFor(node, change);
-    if (open) {
-      throw blocked(
-        `"${node.id}" already has an open revision of change "${change}" in state "${open.state}". ` +
-          `Edit it (pass change: "${change}"), ship it, or discard_next({ node_id: "${node.id}", change: "${change}" }).`
-      );
-    }
-    return;
-  }
-  if (node.next) {
+  const open = revisionFor(node, change);
+  if (open?.why) {
     throw blocked(
-      `"${node.id}" already has an open revision in state "${node.next.state}". Ship or discard_next before opening another.`
+      `"${node.id}" already has an open revision of change "${change}" (${open.state}). Edit it with change: "${change}".`
     );
   }
-  if (node.open_revisions?.length) {
-    throw blocked(
-      `"${node.id}" already has open revisions ${openChanges(node).map((c) => `"${c}"`).join(", ")}; pass change to open another.`
-    );
-  }
-  // A shipped node has no next file until open_next writes one.
 }
 
 export type DependentEntry = { node: MindPlanNode; distance: number };
 
-/** Transitive dependents via reverse depends_on (BFS) from a single seed. */
+/** Transitive dependents (reverse depends_on, exposes, mounts; BFS) from a single seed. */
 export function transitiveDependents(
   graph: MindPlanGraph,
   nodeId: string
@@ -682,7 +674,7 @@ export function transitiveDependents(
   return reverseDependsOnClosure(graph, [nodeId]);
 }
 
-/** Blast-radius dependents: reverse-`depends_on` BFS from `nodeId`. */
+/** Blast-radius dependents: reverse BFS over dependent edges from `nodeId`. */
 export function blastRadiusDependents(
   graph: MindPlanGraph,
   nodeId: string
@@ -692,7 +684,7 @@ export function blastRadiusDependents(
   };
 }
 
-/** Reverse-depends_on BFS from one or more distance-0 seeds (seeds omitted from results). */
+/** Reverse BFS over dependent edges from one or more distance-0 seeds (seeds omitted from results). */
 function reverseDependsOnClosure(
   graph: MindPlanGraph,
   seeds: string[]
@@ -707,7 +699,7 @@ function reverseDependsOnClosure(
   while (queue.length > 0) {
     const { id: current, distance } = queue.shift()!;
     for (const edge of graph.edges) {
-      if (edge.target !== current || edge.type !== "depends_on") continue;
+      if (edge.target !== current || !DEPENDENT_EDGE_TYPES.has(edge.type)) continue;
       const sourceId = edge.source;
       if (seen.has(sourceId)) continue;
       seen.add(sourceId);
@@ -825,123 +817,50 @@ export type StatusChangeResult = {
   promote_next: boolean;
 };
 
+/**
+ * Ship gate (SPEC §5.2 Rule 5), the parts this module owns: the slot is `in-progress` and not
+ * stale, its checklist is complete, its text passes the shape gates, its claims exist, and
+ * `depends_on` stays acyclic. No dependency's state is read (SPEC §4.3). The check gate (imports,
+ * exclusivity, test presence) and the decision gate run in the caller.
+ */
 function validateShipTransition(graph: MindPlanGraph, node: MindPlanNode): ProductionState {
   if (!isPipelineNodeType(node.type)) {
     throw blocked(`only Foundations, Interactions, and Interfaces can ship to production.`);
   }
-  const dependencySatisfied = dependencyGate(graph);
-
   if (node.next) {
-    if (node.next.state !== "in-review") {
+    if (node.next.live_changed?.length) {
       throw blocked(
-        `ship is only allowed from a revision in-review. "${node.id}" revision is currently "${node.next.state}".`
+        `revision "${node.next.change}" of "${node.id}" is stale: live changed under it (${node.next.live_changed.join(", ")}). ` +
+          `Re-read live, update the revision, and move it to ready, then in-progress, before it ships.`
       );
+    }
+    if (node.next.state !== "in-progress") {
+      throw blocked(`ship is only allowed from in-progress. The revision of "${node.id}" is "${node.next.state}".`);
     }
     runCompletionCheck(node, SHIP_TRANSITION, "next");
     runMinimumTerritoryShape(node, SHIP_TRANSITION, "next");
     runImplementsGate(node, SHIP_TRANSITION, "next");
     assertEffectiveDependsOnAcyclic(graph);
-
-    if (node.type === "Interaction") {
-      const depIds = node.next.depends_on ?? [];
-      const deps = depIds.map((id) => findNode(graph, id));
-      const foundations = deps.filter((n) => n.type === "Foundation");
-      const notStable = foundations.filter((n) => !dependencySatisfied(n));
-      if (notStable.length > 0) {
-        const list = notStable.map((n) => `"${n.id}" (${n.state})`).join(", ");
-        throw blocked(
-          `Infrastructure First. Interaction "${node.id}" next cannot ship while linked Foundations are not stable: ${list}. ${DEPENDENCY_READY}`
-        );
-      }
-    }
-
-    if (node.type === "Interface") {
-      const exposedIds = node.next.exposes ?? [];
-      const exposed = exposedIds.map((id) => findNode(graph, id));
-      const notStable = exposed.filter((n) => !dependencySatisfied(n));
-      if (notStable.length > 0) {
-        const list = notStable.map((n) => `"${n.id}" (${n.state})`).join(", ");
-        throw blocked(
-          `Behavior First. Interface "${node.id}" next cannot ship while exposed Interactions are not stable: ${list}. ${DEPENDENCY_READY}`
-        );
-      }
-      const depIds = node.next.depends_on ?? [];
-      const foundations = depIds
-        .map((id) => findNode(graph, id))
-        .filter((n) => n.type === "Foundation");
-      const foundationsNotStable = foundations.filter((n) => !dependencySatisfied(n));
-      if (foundationsNotStable.length > 0) {
-        const list = foundationsNotStable.map((n) => `"${n.id}" (${n.state})`).join(", ");
-        throw blocked(
-          `Infrastructure First. Interface "${node.id}" next cannot ship while linked Foundations are not stable: ${list}. ${DEPENDENCY_READY}`
-        );
-      }
-    }
-
     return computeProductionState(graph, node.id);
   }
-
-  if (node.state !== "in-review") {
-    throw blocked(
-      `ship is only allowed from in-review. "${node.id}" is currently "${node.state}".`
-    );
+  if (node.state !== "in-progress") {
+    throw blocked(`ship is only allowed from in-progress. "${node.id}" is "${node.state}".`);
   }
   runCompletionCheck(node, SHIP_TRANSITION, "current");
   runMinimumTerritoryShape(node, SHIP_TRANSITION, "current");
   runImplementsGate(node, SHIP_TRANSITION, "current");
-
-  if (node.type === "Interaction") {
-    const foundations = edgesFrom(graph, node.id, "depends_on").filter(
-      (n) => n.type === "Foundation"
-    );
-    const notStable = foundations.filter((n) => !dependencySatisfied(n));
-    if (notStable.length > 0) {
-      const list = notStable.map((n) => `"${n.id}" (${n.state})`).join(", ");
-      throw blocked(
-        `Infrastructure First. Interaction "${node.id}" cannot ship while linked Foundations are not stable: ${list}. ${DEPENDENCY_READY}`
-      );
-    }
-  }
-
-  if (node.type === "Interface") {
-    const exposed = edgesFrom(graph, node.id, "exposes");
-    const notStable = exposed.filter((n) => !dependencySatisfied(n));
-    if (notStable.length > 0) {
-      const list = notStable.map((n) => `"${n.id}" (${n.state})`).join(", ");
-      throw blocked(
-        `Behavior First. Interface "${node.id}" cannot ship while exposed Interactions are not stable: ${list}. ${DEPENDENCY_READY}`
-      );
-    }
-    const foundations = edgesFrom(graph, node.id, "depends_on").filter(
-      (n) => n.type === "Foundation"
-    );
-    const foundationsNotStable = foundations.filter((n) => !dependencySatisfied(n));
-    if (foundationsNotStable.length > 0) {
-      const list = foundationsNotStable.map((n) => `"${n.id}" (${n.state})`).join(", ");
-      throw blocked(
-        `Infrastructure First. Interface "${node.id}" cannot ship while linked Foundations are not stable: ${list}. ${DEPENDENCY_READY}`
-      );
-    }
-  }
-
   return computeProductionState(graph, node.id);
 }
 
 function validateBugRules(graph: MindPlanGraph, bug: MindPlanNode, newStatus: BugState): void {
   const targets = edgesFrom(graph, bug.id, "affects");
-
-  if (newStatus === "triaged" || newStatus === "fixing") {
-    if (targets.length === 0) {
-      throw blocked(
-        `Ghost Bug. "${bug.id}" has no affects edge to an Interaction, Interface, or Foundation. Link it with link_nodes before moving it to "${newStatus}".`
-      );
-    }
+  if ((newStatus === "triaged" || newStatus === "fixing") && targets.length === 0) {
+    throw blocked(
+      `Ghost Bug. "${bug.id}" has no affects edge to an Interaction, Interface, or Foundation. Link it with link_nodes before moving it to "${newStatus}".`
+    );
   }
-
-  if (newStatus === "in-review" || newStatus === "resolved") {
-    if (newStatus === "resolved") {
-      runCompletionCheck(bug, newStatus, "current");
-    }
+  if (newStatus === "resolved") {
+    runCompletionCheck(bug, newStatus, "current");
     runMinimumTerritoryShape(bug, newStatus, "current");
   }
 }
@@ -1033,198 +952,43 @@ const RETIRED_OR_CLOSED = new Set([
   "wontfix",
 ]);
 
-/**
- * The stable/unstable nodes that may have shipped on the relaxed dependency rule, relying on `node`
- * while it was only in review: those with a live depends_on edge to it (or, for an Interaction, a
- * live exposes edge from an Interface), while `node` is not stable. Sorted by id; none once stable.
- */
-export function shippedDependentsRelying(graph: MindPlanGraph, node: MindPlanNode): MindPlanNode[] {
-  if (node.state === "stable") return [];
-  const byId = new Map<string, MindPlanNode>();
-  for (const e of graph.edges) {
-    if (e.target !== node.id || (e.type !== "depends_on" && e.type !== "exposes")) continue;
-    const source = graph.nodes.find((n) => n.id === e.source);
-    if (source && source.id !== node.id && isProductionState(source.state)) byId.set(source.id, source);
-  }
-  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
-}
 
-const RELYING_FIX =
-  'or move those dependents back with force_unship (ask the user; confirm: "unship:<id>").';
+
+
+
+
+
 
 /**
- * A shipped node may have shipped on the relaxed dependency rule, relying on a dependency that was
- * only in review. Cancelling that dependency (pre-ship), or taking back what made it count, would
- * leave the dependent relying on something that never ships, so it is Blocked while `node` is not
- * stable and a stable/unstable node depends on it (`shippedDependentsRelying`). `what` names the
- * act, e.g. `cancel "f-x"`.
- */
-export function assertNoShippedDependentsRelying(graph: MindPlanGraph, node: MindPlanNode, what: string): void {
-  const ids = shippedDependentsRelying(graph, node).map((n) => n.id);
-  if (ids.length === 0) return;
-  throw blocked(
-    `cannot ${what}: shipped nodes rely on "${node.id}" (${ids.map((id) => `"${id}"`).join(", ")}), and it is not stable yet. ` +
-      `Ship "${node.id}" first, ${RELYING_FIX}`
-  );
-}
-
-/**
- * The relied-on slot may not lose what made it count: a move of `node`'s active slot back from
- * in-review (to in-progress, the only step back) is Blocked while stable/unstable nodes rely on it.
- */
-export function assertNoRetreatUnderShippedDependents(
-  graph: MindPlanGraph,
-  node: MindPlanNode,
-  from: string,
-  to: string
-): void {
-  if (from !== "in-review" || to === SHIP_TRANSITION || to === "cancelled" || to === "in-review") return;
-  assertNoShippedDependentsRelying(graph, node, `move "${node.id}" back from in-review to "${to}"`);
-}
-
-/**
- * Taking back a build item of `node`'s active slot while it is in review is Blocked while
- * stable/unstable nodes rely on it. Dependents can only have shipped relying on the slot when
- * every build item was done (the relaxed dependency rule, `buildItemsTicked`), so the guard holds
- * only when the body before the call met that rule: then the body after may hold no build item
- * not done and no fewer done build items. A body that already had an open build item was not
- * relied on, and its build items are not guarded. `before` and `after` are the slot text before
- * and after every edit of one call (toggles, added items, body, section, and replace edits,
- * conflict resolution), so no edit path can take a tick back. Rewording a done item that stays
- * done passes, as does adding a done one.
- */
-export function assertNoUntickUnderShippedDependents(
-  graph: MindPlanGraph,
-  node: MindPlanNode,
-  slotState: string | undefined,
-  before: string,
-  after: string
-): void {
-  if (slotState !== "in-review" || before === after) return;
-  const beforeItems = parseChecklistItems(before);
-  if (!buildItemsTickedIn(beforeItems)) return;
-  const undone = undoneBuildItems(beforeItems, after);
-  if (!undone) return;
-  assertNoShippedDependentsRelying(
-    graph,
-    node,
-    `untick, remove, or add unticked build items of "${node.id}" in review (${undone})`
-  );
-}
-
-/**
- * What one call takes back from a slot whose build items were all done (`beforeItems`, parsed from
- * the body before): `null` when the body after has no build item not done and no fewer done build
- * items; otherwise a phrase naming the build items not done after the call, each marked
- * "(was done)" when a done item of the same id (or, untagged, the same text) went with it, and
- * stating the done count before and after.
- */
-function undoneBuildItems(beforeItems: ChecklistItem[], after: string): string | null {
-  const doneBefore = beforeItems.filter((i) => i.kind === "build" && i.done);
-  const afterItems = parseChecklistItems(after).filter((i) => i.kind === "build");
-  const open = afterItems.filter((i) => !i.done);
-  const doneAfter = afterItems.length - open.length;
-  if (open.length === 0 && doneAfter >= doneBefore.length) return null;
-  // Done items of the body before that the body after no longer holds done, by id or text.
-  const key = (i: ChecklistItem): string => (i.id ? `#${i.id}` : `=${i.text}`);
-  const lost = new Map<string, number>();
-  for (const i of doneBefore) lost.set(key(i), (lost.get(key(i)) ?? 0) + 1);
-  for (const i of afterItems) if (i.done && lost.get(key(i))) lost.set(key(i), lost.get(key(i))! - 1);
-  const named = open.map((i) => {
-    const wasDone = (lost.get(key(i)) ?? 0) > 0;
-    if (wasDone) lost.set(key(i), lost.get(key(i))! - 1);
-    return `"${i.id ?? i.text}"${wasDone ? " (was done)" : ""}`;
-  });
-  const parts: string[] = [];
-  if (open.length > 0) parts.push(`not done after this call: ${named.join(", ")}`);
-  parts.push(`done build items ${doneBefore.length} before, ${doneAfter} after`);
-  return parts.join("; ");
-}
-
-/**
- * Discarding revision `change` of a shipped node is Blocked when a stable/unstable dependent relied
- * on that revision's view: one of its owned files imports a file that only the revision claims
- * (live does not). A dependent that rests on live alone does not hold the discard.
- */
-export function assertNoShippedDependentsOnRevision(graph: MindPlanGraph, node: MindPlanNode, change: string): void {
-  if (!node.shipped_at) return;
-  const dependents = shippedDependentsRelying(graph, node);
-  if (dependents.length === 0) return;
-  const liveFiles = new Set(expandClaims(node.implements));
-  const onlyRevision = new Set(
-    expandClaims(withRevision(node, change).next?.implements).filter((f) => !liveFiles.has(f))
-  );
-  if (onlyRevision.size === 0) return;
-  const relying: string[] = [];
-  for (const dep of dependents) {
-    for (const file of expandClaims(dep.implements)) {
-      const hit = listResolvedImports(file).find((imp) => onlyRevision.has(imp.to));
-      if (hit) {
-        relying.push(`"${dep.id}" (${hit.from} imports ${hit.to})`);
-        break;
-      }
-    }
-  }
-  if (relying.length === 0) return;
-  throw blocked(
-    `cannot discard revision "${change}" of "${node.id}": shipped nodes rely on files only that revision claims: ` +
-      `${relying.join(", ")}. Ship the revision first, ${RELYING_FIX}`
-  );
-}
-
-/**
- * Pre-ship abandon: cancel is blocked while `<id>.next.mdx` is open or any active
- * (non-retired) node still depends_on this node — including proposed
- * depends_on on another node's open `<id>.next.mdx`.
+ * Cancel (SPEC §4.1, §5.2 Rule 10): a node that never shipped, with no open revision, that no
+ * active node still depends on: no active node `depends_on` it (live or in an open revision), no
+ * active Foundation `mounts` it, and no shipped Interface `exposes` it.
  */
 function validateCancelTransition(graph: MindPlanGraph, node: MindPlanNode): void {
   if (!isPipelineNodeType(node.type)) {
-    throw blocked(
-      `cancelled only applies to Foundations, Interactions, and Interfaces. Got ${node.type} "${node.id}".`
-    );
+    throw blocked(`cancelled only applies to Foundations, Interactions, and Interfaces. Got ${node.type} "${node.id}".`);
   }
-  if (node.next) {
-    throw blocked(
-      `cannot cancel "${node.id}" while an open revision exists (state "${node.next.state}"). Call discard_next first.`
-    );
+  const byId = new Map<string, string>();
+  // depends_on blocks in any active state; mounts and shipped exposes are judged below.
+  for (const e of graph.edges) {
+    if (e.type !== "depends_on" || e.target !== node.id) continue;
+    const dep = findNode(graph, e.source);
+    if (!RETIRED_OR_CLOSED.has(dep.state)) byId.set(dep.id, `"${dep.id}" (depends_on, ${dep.state})`);
   }
-  assertNoShippedDependentsRelying(graph, node, `cancel "${node.id}"`);
-  const byId = new Map<string, MindPlanNode>();
-  for (const dep of dependentsOf(graph, node.id)) {
-    if (!RETIRED_OR_CLOSED.has(dep.state)) byId.set(dep.id, dep);
-  }
-  const viaRevision = new Map<string, string>();
   for (const other of graph.nodes) {
-    if (other.id === node.id) continue;
-    if (RETIRED_OR_CLOSED.has(other.state)) continue;
-    for (const view of other.next ? [other, ...revisionViews(other)] : revisionViews(other)) {
-      if (view.next?.depends_on?.includes(node.id)) {
-        byId.set(other.id, other);
-        viaRevision.set(other.id, view.next.state);
-        break;
-      }
+    if (other.id === node.id || RETIRED_OR_CLOSED.has(other.state)) continue;
+    for (const view of revisionViews(other)) {
+      if (view.next?.depends_on?.includes(node.id)) byId.set(other.id, `"${other.id}" (revision "${view.next.change}" depends_on)`);
+    }
+    if (node.type === "Interface" && (other.mounts ?? []).includes(node.id)) byId.set(other.id, `"${other.id}" (mounts)`);
+    if (node.type === "Interaction" && isProductionState(other.state) && (other.exposes ?? []).includes(node.id)) {
+      byId.set(other.id, `"${other.id}" (exposes, ${other.state})`);
     }
   }
-  if (node.type === "Interface") {
-    for (const other of graph.nodes) {
-      if (other.id === node.id || RETIRED_OR_CLOSED.has(other.state)) continue;
-      if (effectiveMounts(other).includes(node.id) || (other.mounts ?? []).includes(node.id)) {
-        byId.set(other.id, other);
-      }
-    }
-  }
-  const activeDependents = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
-  if (activeDependents.length > 0) {
-    const list = activeDependents
-      .map((n) =>
-        viaRevision.has(n.id)
-          ? `"${n.id}" (next depends_on, next: ${viaRevision.get(n.id)})`
-          : `"${n.id}" (${n.state})`
-      )
-      .join(", ");
+  if (byId.size > 0) {
+    const list = [...byId.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, v]) => v).join(", ");
     throw blocked(
-      `cannot cancel "${node.id}" while active dependents exist: ${list}. ` +
-        `Cancel or deprecate those first, unlink depends_on, or discard_next / change next edges.`
+      `Cancel: "${node.id}" still has dependents: ${list}. Ship it instead, or remove those edges first (link_nodes with remove: true).`
     );
   }
 }
@@ -1235,86 +999,37 @@ function resolveNextStatusChange(
   newStatus: string
 ): StatusChangeResult {
   const next = node.next!;
-  if (newStatus === "in-review" || newStatus === SHIP_TRANSITION) assertNoRevisionConflicts(node, next.change);
   if (newStatus === "deprecated" || newStatus === "cancelled") {
     throw blocked(
-      `cannot set "${newStatus}" on "${node.id}" while an open revision exists. Call discard_next first, or ship the revision.`
+      `"${newStatus}" acts on the live node; "${node.id}" has an open revision here. Pass the node without change to retire it, or discard the revision.`
     );
   }
-
   if (newStatus === SHIP_TRANSITION) {
     const productionState = validateShipTransition(graph, node);
     return { state: productionState, ship: true, promote_next: true };
   }
-
-  if (!isExecutionState(newStatus) || newStatus === "deprecated" || newStatus === "cancelled") {
-    throw blocked(
-      `"${newStatus}" is not a valid next pipeline state. Valid: draft, ready, in-progress, in-review, or ship from in-review.`
-    );
+  if (!isNextPipelineState(newStatus)) {
+    throw blocked(`"${newStatus}" is not a valid revision state. Valid: draft, ready, in-progress, or ship from in-progress.`);
   }
-
-  const current = next.state;
-  if (newStatus === current) {
-    throw blocked(`the revision of "${node.id}" is already in state "${current}".`);
-  }
+  // A stale revision reads as draft (SPEC §4.5): it goes through ready again before it starts.
+  const current: NextPipelineState = next.live_changed?.length ? "draft" : next.state;
+  if (newStatus === current) throw blocked(`the revision of "${node.id}" is already in state "${current}".`);
   if (!EXECUTION_TRANSITIONS[current]?.includes(newStatus)) {
     throw blocked(
-      `illegal next transition "${current}" -> "${newStatus}" for node "${node.id}". ` +
-        `Allowed from "${current}": ${EXECUTION_TRANSITIONS[current]?.join(", ") || "(none)"}.`
+      `illegal revision transition "${current}" -> "${newStatus}" for node "${node.id}". ` +
+        `Allowed from "${current}": ${EXECUTION_TRANSITIONS[current]?.join(", ") || "(none)"}.` +
+        (next.live_changed?.length ? ` The revision is stale (live changed: ${next.live_changed.join(", ")}); re-read live and move it to ready.` : "")
     );
   }
-  assertNoRetreatUnderShippedDependents(graph, node, current, newStatus);
-
   if (node.type === "Interaction") {
-    validateInteractionRulesForEdges(
-      node,
-      newStatus,
-      next.belongs_to ?? [],
-      next.depends_on ?? [],
-      graph
-    );
-    runMinimumTerritoryShape(node, newStatus, "next");
-    runImplementsGate(node, newStatus, "next");
+    validateInteractionRulesForEdges(node, newStatus, next.belongs_to ?? [], next.depends_on ?? [], graph);
   } else if (node.type === "Interface") {
     validateInterfaceRulesForEdges(node, newStatus, next.exposes ?? [], graph);
-    runMinimumTerritoryShape(node, newStatus, "next");
-    runImplementsGate(node, newStatus, "next");
-  } else if (node.type === "Foundation") {
-    runMinimumTerritoryShape(node, newStatus, "next");
-    runImplementsGate(node, newStatus, "next");
   }
-
+  runMinimumTerritoryShape(node, newStatus, "next");
   return { state: newStatus, ship: false, promote_next: false };
 }
 
-/**
- * Blocked while the node's open revision of `change` holds unresolved rebase conflicts: it may not
- * move to in-review or ship until each is resolved.
- */
-export function assertNoRevisionConflicts(node: MindPlanNode, change: string | undefined): void {
-  if (!change) return;
-  const conflicts = revisionFor(node, change)?.conflicts ?? [];
-  if (conflicts.length === 0) return;
-  const list = conflicts
-    .map((c) =>
-      c.kind === "section"
-        ? `section "${c.section}"`
-        : c.kind === "scalar"
-          ? `${c.field}`
-          : `claim "${c.path}" (owned by "${c.owner}")`
-    )
-    .join(", ");
-  const target = (c: (typeof conflicts)[number]): string =>
-    c.kind === "section" ? `section: "${c.section}"` : c.kind === "scalar" ? `field: "${c.field}"` : `claim: "${c.path}"`;
-  throw blocked(
-    `"${node.id}" revision "${change}" has ${conflicts.length} unresolved rebase conflict(s): ${list}. ` +
-      `Resolve each with resolve_conflict({ node_id, change, ... }). Fix: ` +
-      conflicts
-        .map((c) => `resolve_conflict({ node_id: "${node.id}", change: "${change}", ${target(c)}, take: "revision" | "live" | "text" })`)
-        .join(", ") +
-      `.`
-  );
-}
 
 /**
  * Resolves and validates a status mutation of one open revision: the node's revision of `change`,
@@ -1357,7 +1072,7 @@ export function resolveStatusChange(
   if ((node.open_revisions?.length ?? 0) > 1 && newStatus !== "deprecated") {
     if (newStatus === "cancelled") {
       throw blocked(
-        `cannot set "${newStatus}" on "${node.id}" while open revisions exist (${openChanges(node).map((c) => `"${c}"`).join(", ")}). Call discard_next for each first, or ship them.`
+        `cannot set "${newStatus}" on "${node.id}" while open revisions exist (${openChanges(node).map((c) => `"${c}"`).join(", ")}). Discard or ship each first.`
       );
     }
     resolveRevisionChange(node);
@@ -1372,8 +1087,8 @@ export function resolveStatusChange(
       `illegal transition "${node.state}" -> "${newStatus}" for node "${node.id}". ` +
         `Allowed from "${node.state}": ${allowed.join(", ") || "(none)"}. ` +
         `Production posture (stable/unstable) is computed automatically from open Bugs. ` +
-        `Use open_next to evolve a shipped Foundation/Interaction/Interface. ` +
-        `To undo a mistaken ship, ask the user then call force_unship with confirm: "unship:${node.id}".`
+        `Use open_next to change a shipped node's behavior. ` +
+        `A mistaken ship is undone by a person with the CLI: mindplan-mcp force-unship ${node.id} --confirm unship:${node.id}.`
     );
   }
 
@@ -1405,7 +1120,7 @@ export function resolveStatusChange(
 
   if (!isExecutionState(newStatus)) {
     throw blocked(
-      `"${newStatus}" is not a valid state. Valid manual states: ${EXECUTION_STATES.join(", ")}, or "${SHIP_TRANSITION}" from in-review. ` +
+      `"${newStatus}" is not a valid state. Valid manual states: ${EXECUTION_STATES.join(", ")}, or "${SHIP_TRANSITION}" from in-progress. ` +
         `Production states stable/unstable are computed automatically after shipping.`
     );
   }
@@ -1429,7 +1144,6 @@ export function resolveStatusChange(
   if (newStatus === "cancelled") {
     validateCancelTransition(graph, node);
   }
-  assertNoRetreatUnderShippedDependents(graph, node, current, newStatus);
 
   if (node.type === "Interaction") {
     validateInteractionRules(graph, node, newStatus);
@@ -1460,8 +1174,7 @@ export function resolveForceUnship(
 ): NextPipelineState {
   if (confirm !== forceUnshipConfirmToken(node.id)) {
     throw blocked(
-      `force_unship requires confirm: "${forceUnshipConfirmToken(node.id)}". ` +
-        `Ask the user to confirm the unship, then pass that exact token. Do not invent confirmation.`
+      `force-unship requires --confirm ${forceUnshipConfirmToken(node.id)}, given by a person.`
     );
   }
 
@@ -1479,12 +1192,12 @@ export function resolveForceUnship(
 
   if (node.next) {
     throw blocked(
-      `cannot force_unship "${node.id}" while an open revision exists (state "${node.next.state}"). Call discard_next first.`
+      `cannot force-unship "${node.id}" while an open revision exists (state "${node.next.state}"). Discard it first.`
     );
   }
   if (node.open_revisions?.length) {
     throw blocked(
-      `cannot force_unship "${node.id}" while open revisions exist (${openChanges(node).map((c) => `"${c}"`).join(", ")}). Call discard_next for each first.`
+      `cannot force-unship "${node.id}" while open revisions exist (${openChanges(node).map((c) => `"${c}"`).join(", ")}). Discard each first.`
     );
   }
 
@@ -1495,13 +1208,13 @@ export function resolveForceUnship(
     const list = shippedDependents.map((n) => `"${n.id}" (${n.state})`).join(", ");
     throw blocked(
       `cannot force_unship "${node.id}" while shipped dependents exist: ${list}. ` +
-        `Force-unship or deprecate those first (Infrastructure First).`
+        `Force-unship or deprecate those first.`
     );
   }
 
   if (!isNextPipelineState(newStatus)) {
     throw blocked(
-      `"${newStatus}" is not a valid force_unship target. Valid: draft, ready, in-progress, in-review.`
+      `"${newStatus}" is not a valid force-unship target. Valid: draft, ready, in-progress.`
     );
   }
 
@@ -1509,36 +1222,46 @@ export function resolveForceUnship(
     validateInteractionRules(graph, node, newStatus);
   } else if (node.type === "Interface") {
     validateInterfaceRules(graph, node, newStatus);
-  } else if (node.type === "Foundation" && newStatus === "in-review") {
-    runMinimumTerritoryShape(node, newStatus, "current");
-    runImplementsGate(node, newStatus, "current");
   }
 
   return newStatus;
 }
 
 /**
- * Computed Capability States (Interaction activity only; Bugs do not affect Capabilities):
- *   evolving   — shipped Interactions (stable/unstable) + in-progress/in-review building (incl. next)
- *   stable     — shipped Interactions, 0 in-progress/in-review
- *   incubation — in-progress/in-review, 0 shipped
- *   draft      — otherwise
+ * Computed Capability state (SPEC §4.4) from its member Interactions. A member is still building
+ * when it is in progress before first ship, has a revision in progress, rests on an unshipped
+ * active Foundation (itself or through a shipped Interface that exposes it), or has not shipped
+ * while a shipped Interface exposes it. Plans and retired members count toward neither.
  */
 export function computeCapabilityState(graph: MindPlanGraph, capabilityId: string): CapabilityState {
-  const interactions = interactionsOfCapability(graph, capabilityId);
-  const shipped = interactions.filter(
-    (w) => w.shipped_at && (w.state === "stable" || w.state === "unstable")
-  ).length;
-  const building = (state: string | undefined) => state === "in-progress" || state === "in-review";
-  const inProgress = interactions.filter((w) => {
-    if (w.next && building(w.next.state)) return true;
-    if ((w.open_revisions ?? []).some((r) => building(r.state))) return true;
-    return !w.shipped_at && (w.state === "in-progress" || w.state === "in-review");
+  const interactions = interactionsOfCapability(graph, capabilityId).filter((w) => !RETIRED_OR_CLOSED.has(w.state));
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const unshippedFoundationBelow = (start: MindPlanNode): boolean => {
+    const seen = new Set<string>();
+    const stack = [...(start.depends_on ?? [])];
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const n = byId.get(id);
+      if (!n || RETIRED_OR_CLOSED.has(n.state)) continue;
+      if (n.type === "Foundation" && !n.shipped_at) return true;
+      stack.push(...(n.depends_on ?? []));
+    }
+    return false;
+  };
+  const shippedExposers = (w: MindPlanNode): MindPlanNode[] =>
+    graph.nodes.filter((n) => n.type === "Interface" && n.shipped_at && !RETIRED_OR_CLOSED.has(n.state) && (n.exposes ?? []).includes(w.id));
+  const shipped = interactions.filter((w) => w.shipped_at && isProductionState(w.state)).length;
+  const building = interactions.filter((w) => {
+    if (!w.shipped_at) return w.state === "in-progress" || shippedExposers(w).length > 0;
+    if ((w.open_revisions ?? []).some((r) => r.state === "in-progress")) return true;
+    if (unshippedFoundationBelow(w)) return true;
+    return shippedExposers(w).some(unshippedFoundationBelow);
   }).length;
-
-  if (shipped > 0 && inProgress > 0) return "evolving";
+  if (shipped > 0 && building > 0) return "evolving";
   if (shipped > 0) return "stable";
-  if (inProgress > 0) return "incubation";
+  if (building > 0) return "incubation";
   return "draft";
 }
 

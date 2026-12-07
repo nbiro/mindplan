@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The migrations collapse to one level-5 pass from level 4; status gains the not-migratable case below level 4, and upgrade_project folds into setup_project.
+- Date: 2026-12-07

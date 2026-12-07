@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The store writes a per-change log instead of confirmations, carries stale revisions instead of recording conflicts, and drops planned edges, churn, and claim markers.
+- Date: 2026-12-07

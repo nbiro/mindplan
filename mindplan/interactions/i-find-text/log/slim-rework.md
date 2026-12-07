@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: The slim rework folds find_in_node into search_graph's node_id form and drops slot paging.
+- Date: 2026-12-07

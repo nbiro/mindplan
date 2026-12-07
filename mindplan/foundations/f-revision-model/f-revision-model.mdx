@@ -2,14 +2,17 @@
 id: f-revision-model
 type: Foundation
 title: "Revision model"
-description: "Infra — the pure rules for a node's open revisions: edge, claim, and test deltas against live, the live-plus-one-revision view gates read, which revision a call means, and the section-hash rebase that carries or conflicts sibling revisions when one ships."
+description: "Infra — the pure rules for a shipped node's open revisions: deltas against live, which revision a call means, the graph under one change, section hashing, and carrying a stale revision onto new live."
 state: stable
-shipped_at: 2026-11-03T08:20:34.938Z
-revisions: 1
-churn: 1
+shipped_at: 2026-12-07T15:43:55.024Z
 created_at: 2026-11-02T08:30:42.295Z
-updated_at: 2026-11-03T16:48:26.130Z
-role: infra
+updated_at: 2026-12-07T15:43:55.024Z
+depends_on:
+  - f-domain-model
+implements:
+  - src/foundations/f-revision-model/
+tests:
+  - src/foundations/f-test-harness/revisions.test.mjs
 aliases:
   - "revision"
   - "rebase"
@@ -17,41 +20,39 @@ aliases:
   - "conflict"
   - "open revisions"
   - "several revisions"
-depends_on:
-  - f-domain-model
-implements:
-  - src/foundations/f-revision-model/
-tests:
-  - src/foundations/f-test-harness/revision-core.test.mjs
+role: infra
 ---
 
 # Revision model
 
 ## Purpose
 
-The pure rules every reader and writer of a shipped node's open revisions shares, kept out of the hotspot `f-domain-model` and `f-compiler-rules`. A shipped node can hold several open revisions at once, one per change id, so features that touch one hub node no longer queue behind each other's ship. A revision stores edges, claims, and test links as deltas against live, and remembers the hash of each live section it started from, so shipping one revision rebases the others like git.
+A shipped node changes through revisions: several may be open at once, one per change id, each holding its own whole text and its edges, claims, and linked tests as deltas against live. Every reader and writer of revisions, and every gate that judges one, needs the same answers to the same questions. This Foundation gives those answers as pure rules, with no state and no file access.
 
-## Shared Substrate Spec
+## Contract
 
-Intended files: `src/foundations/f-revision-model/` (`revision.ts`, `rebase.ts`, `index.ts`).
+What it provides to its dependents:
 
-- **Types** (defined in `f-domain-model/types.ts`, imported here; this Foundation adds only functions): `EdgeDelta { add: string[]; remove: string[] }`; `RevisionConflict` (`{ kind: "section", section }`, `{ kind: "scalar", field: "title" | "description" | "role" }`, `{ kind: "claim", path, owner }`); `Revision { change, change_ref?, state, opened_at, updated_at, title, description, role?, edges: Partial<Record<edge type, EdgeDelta>>, implements: EdgeDelta, tests: EdgeDelta, attributed?, split_into?, decisions?, base: { scalars, sections }, conflicts }`. A shipped node's `open_revisions?: Revision[]` holds one per change; pre-ship nodes keep their live `change` and have none
-- `applyDelta(live, delta)`, `diffDelta(live, snapshot)`: deltas round-trip (`applyDelta(live, diffDelta(live, s))` equals `s` as a set, sorted)
-- `openChanges(node)`, `revisionFor(node, change)`
-- `resolveRevisionChange(node, change?)`: the given change (Blocked when the node has no revision of it), else the only open revision, else `null` (live) when none is open; several open and no `change` is `Blocked: "<id>" has open revisions "<a>", "<b>"; pass change.`
-- `withRevision(node, change)`: a node-shaped view of live ⊕ that revision (its `split_into` is live's record plus the parts the revision declares; the revision stores only its own), with today's `next` view field filled from it, so gate code that reads `node.next` judges live plus that revision only
-- `graphUnder(graph, change)`: the graph with every node that has a revision of `change` replaced by `withRevision`; every other node stays live (other changes' revisions are invisible)
-- `splitSections(body)`, `sectionHashes(body)`: level-2 sections plus a `_preamble` entry; `## Rules` and `## Decisions` excluded; hashes are the first 8 hex characters of sha1 of the section text with line endings normalized
-- `rebase(liveOld, liveNew, revision, revisionBody)` → `{ revision, body }`: per section and per scalar, untouched by the revision → take new live; touched only by the revision → keep; both touched with equal text → keep; otherwise keep the revision's text and add a conflict; a revision with `role_removed` counts as changing `role` to none, so live changing the role under it is a `scalar:role` conflict; every base hash moves to new live. A section only new live has is inserted before the revision's `## Rules` / `## Decisions`, except a live-only `_preamble`, which goes at the top. An `add` already in new live and a `remove` no longer in live drop silently; an `implements` add now claimed live by another node becomes a claim conflict
-- `sections.ts` is the one fence-aware level-2 heading scanner (`splitSections`, `joinSections`, the owned Rules/Decisions ranges), used by `rebase`, the territory store, and checklist parsing so they cannot disagree; a fence (backticks or tildes) closes only on the same character, at least as long, with nothing after it (CommonMark); `fenceBlockEnds(lines)` maps each opening fence line to its closing line and `fencedLines` is built on it
-- `conflictLabel(conflict)` formats a conflict for files and replies; `pickRevision(node, change?, { strict })` returns which revision a call means and its view (strict Blocks when several are open and no change is given); `detectEol` and `normalizedText` are the shared line-ending helpers
-- No module-level state; every function is pure over its arguments
-
-Depends on: `f-domain-model`.
+- **Deltas.** Applying a delta to a live list removes first, then adds, and returns a sorted list without duplicates. The delta between live and a target list is computed so that applying it to live gives back exactly that list.
+- **Which revision a call means.** The named change when the node has a revision of it; with no change named, the node's only open revision, or live when none is open. Several open and no change named is `Blocked:`, listing the open changes; a named change the node has no revision of is `Blocked:`, listing the ones it has. A lenient form reads live instead of refusing, for reads.
+- **Live plus one revision.** A view of the node as one change sees it: the revision's title, description, role, change id, `why`, and `live_changed`; live's edges, claims, and tests with that revision's deltas applied; live's decisions followed by the revision's. The node itself is never changed.
+- **The graph under a change.** The graph with every node that has a revision of that change shown through it and every other node live, its edges rebuilt from those views. Revisions of other changes are invisible. On request only revisions being built are applied, plus the nodes a call is moving, so a slot cannot start or ship on something only a plan provides.
+- **Sections and hashes.** Splits a body into its level-2 sections plus the text above the first one; a heading inside a fenced code block is not a heading. Hashes title, description, role, each section, the outgoing edge lists, and the claim list, each as 8 hex characters with CRLF read as LF and whitespace at the end dropped. The rules and decisions sections are never hashed. A revision's base is the set of those hashes taken from live.
+- **What moved under a revision.** Compares a revision's base with live and names each part that changed: `title`, `description`, `role`, `section:<heading>`, `edges`, `implements`. A base recorded before edges and claims were hashed is not compared on those two.
+- **Carrying a stale revision onto new live.** When live moved under a revision:
+  - a section or scalar the revision never touched takes new live's text; one the revision changed keeps the revision's text;
+  - a section that only new live has is added before the revision's owned sections, except text above the first heading, which goes first; a section live deleted and the revision never touched is dropped;
+  - edge, claim, and test deltas are trimmed: an add live already holds and a remove of something live lacks both drop;
+  - the revision goes to `draft`, its `live_changed` gains the moved parts, and its base moves to new live.
+  Nothing is refused and no conflict is recorded. When live has not moved, nothing is carried.
 
 ## Acceptance Criteria
 
-- Delta round trip, `withRevision` and `graphUnder` (one change visible, the others not) are covered by `revision-core.test.mjs`
-- The rebase matrix (untouched, theirs, mine, both, both identical, section added or deleted, scalars, dropped deltas, claim conflict) is covered by `revision-core.test.mjs`
-- `resolveRevisionChange` returns the only revision, `null` with none, and Blocks with several, naming them
-- Verified via `npm test`
+- Applying the delta between a live list and a target list to that live list gives the target, sorted and without duplicates.
+- A node with one open revision resolves to it with no change named; with none it resolves to live; with two and no change named the call is `Blocked:` naming both.
+- Under change A, a node's revision of A is visible and its revision of B is not.
+- When only building revisions are applied, a `draft` revision of the change leaves its node live.
+- Changing one live section reports exactly `section:<that heading>` as moved; changing rules reports nothing.
+- After a carry, a section the revision never touched equals new live, a section both changed keeps the revision's text, the revision is `draft`, and `live_changed` names the moved parts.
+- An add delta that new live already holds is gone after a carry.
+- A heading inside a fenced code block does not start a section.

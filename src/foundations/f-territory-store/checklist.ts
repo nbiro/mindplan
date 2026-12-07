@@ -272,7 +272,7 @@ export function toggleChecklistItems(
 /**
  * Appends unticked items to the first checklist section of `body`. Ids are unique per slot
  * (Blocked on a duplicate, within the batch too); an item given a non-build kind and no id gets
- * one slugged from its text. Blocked when the body has no Atomic Ops section.
+ * one slugged from its text. A body with no Atomic Ops section gets one at its end.
  */
 export function appendChecklistItems(
   body: string,
@@ -282,7 +282,12 @@ export function appendChecklistItems(
   const { lines, breaks } = splitLines(body);
   const ranges = checklistRanges(lines);
   if (ranges.length === 0) {
-    throw new Error('Blocked: add_checklist_items needs a "## Atomic Ops" section in the slot; add one with section or body first.');
+    // A build node has no checklist until someone tracks an item (SPEC §3.4): the first item opens the section.
+    const opened = `${body.replace(/\s+$/, "")}${eol}${eol}## Atomic Ops${eol}${eol}`;
+    if (checklistRanges(splitLines(opened).lines).length === 0) {
+      throw new Error('Blocked: add_checklist_items needs a "## Atomic Ops" section in the slot; add one with section or body first.');
+    }
+    return appendChecklistItems(opened, items);
   }
   const existing = itemsOfLines(lines);
   const ids = new Set(existing.flatMap((i) => (i.id ? [i.id] : [])));

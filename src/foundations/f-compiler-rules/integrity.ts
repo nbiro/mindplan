@@ -1,9 +1,8 @@
 /**
- * Import and stale-text integrity rules shared by the check, the claim step, and the
+ * Import and ownership integrity rules shared by the check, the claim step, and the
  * ship gate. Pure graph + disk reads: no territory writes.
  */
 
-import { serverClosedItems } from "./auto-items.js";
 import * as fs from "fs";
 import * as path from "path";
 import type {
@@ -26,7 +25,7 @@ import {
   schemaClaimEntries,
   type OtherClaims,
 } from "../f-source-index/dominance.js";
-import { openChanges, revisionFor } from "../f-revision-model/index.js";
+import { applyDelta, openChanges, revisionFor } from "../f-revision-model/index.js";
 import { listResolvedImports } from "../f-source-index/imports.js";
 import {
   buildOwnershipIndex,
@@ -42,7 +41,6 @@ import {
 } from "../f-territory-store/store.js";
 import {
   assertAcyclicDependsOn,
-  assertNoRevisionConflicts,
   blocked,
   effectiveRole,
   importAllowed,
@@ -457,7 +455,7 @@ export function coverageFix(
   }
   if (owner.shipped_at && !inPlace()) {
     return [
-      { tool: "open_next", args: { node_id: owner.id, change: "<change-id>", reason: "<reason>" } },
+      { tool: "open_next", args: { node_id: owner.id, change: "<change-id>" } },
       { tool: "set_implementation_files", args: { node_id: owner.id, change: "<change-id>", add: [file] } },
     ];
   }
@@ -915,11 +913,7 @@ export function assertCheckCleanForNode(
   );
 }
 
-/**
- * Ship-gate for one open revision: unresolved rebase conflicts Block first (in-review / ship),
- * then the check's import, ownership, and linked-test rules on the revision's files under
- * live plus `change` (`walk`: as in `assertCheckCleanForNode`).
- */
+/** Ship gate for one open revision: the check's import, ownership, and linked-test rules under live plus `change`. */
 export function assertCheckCleanForRevision(
   graph: MindPlanGraph,
   root: string,
@@ -928,7 +922,6 @@ export function assertCheckCleanForRevision(
   targetLabel: string,
   walk?: WalkClaims
 ): void {
-  if (targetLabel === "in-review" || targetLabel === "ship") assertNoRevisionConflicts(node, change);
   assertCheckCleanForNode(graph, root, node, targetLabel, change, walk);
 }
 
@@ -943,292 +936,104 @@ function missingTestMessages(node: MindPlanNode, root: string): string[] {
     .map((entry) => `presence: "${node.id}" tests entry missing on disk: "${entry}".`);
 }
 
+// ---------------------------------------------------------------------------
+// Owners among shipped nodes and slots being built (SPEC §1.4)
+// ---------------------------------------------------------------------------
+
+/** One owner of a file: the node, the change of the slot that claims it, and the changes that release a live claim. */
+export type FileClaimant = { node: string; change: string | null; releasedBy: Set<string>; shipped: boolean };
+
 /**
- * Linked tests missing on disk, once the node is in review or shipped (live in-review or
- * stable/unstable, or its next in-review). A draft plan may link tests it has not written yet.
+ * Every file's owners among shipped nodes and slots being built (`view` already holds no plans): a
+ * shipped node's live claims (released under a change whose revision drops them), what its
+ * revisions add, and a node being built before first ship.
  */
-export function testPresenceFailures(node: MindPlanNode, root: string): string[] {
-  if (!isPipelineNodeType(node.type) || isInactiveNode(node)) return [];
-  const due =
-    node.state === "in-review" || isProductionState(node.state) || node.next?.state === "in-review";
-  const out = due ? missingTestMessages(node, root) : [];
-  // An in-review revision's linked tests (live with its test delta) are due too.
-  for (const view of revisionViews(node)) {
-    if (view.next?.state !== "in-review") continue;
-    for (const m of missingTestMessages(view, root)) if (!out.includes(m)) out.push(m);
+export function claimantsByFile(view: MindPlanGraph, root: string): Map<string, FileClaimant[]> {
+  const out = new Map<string, FileClaimant[]>();
+  const add = (file: string, c: FileClaimant) => out.set(file, [...(out.get(file) ?? []), c]);
+  for (const node of view.nodes) {
+    if (!isPipelineNodeType(node.type) || isInactiveNode(node)) continue;
+    const live = new Set(expandClaims(node.implements, root));
+    if (!node.shipped_at) {
+      for (const f of live) add(f, { node: node.id, change: node.change ?? null, releasedBy: new Set(), shipped: false });
+      continue;
+    }
+    const released = new Map<string, Set<string>>();
+    for (const rev of node.open_revisions ?? []) {
+      const revFiles = new Set(expandClaims(applyDelta(node.implements, rev.implements), root));
+      for (const f of live) if (!revFiles.has(f)) released.set(f, new Set([...(released.get(f) ?? []), rev.change]));
+      for (const f of revFiles) if (!live.has(f)) add(f, { node: node.id, change: rev.change, releasedBy: new Set(), shipped: false });
+    }
+    for (const f of live) add(f, { node: node.id, change: null, releasedBy: released.get(f) ?? new Set(), shipped: true });
   }
   return out;
 }
 
-/** A nudge, never a Block: a Foundation, Interaction, or Interface in review with no linked tests. */
-export function untestedWarning(node: MindPlanNode): string | null {
-  if (!isPipelineNodeType(node.type) || isInactiveNode(node)) return null;
-  const views = node.next || !node.open_revisions?.length ? [node] : revisionViews(node);
-  const untested = views.find((v) => {
-    const active = v.next ? v.next.state : v.state;
-    return active === "in-review" && (v.tests?.length ?? 0) === 0;
-  });
-  if (!untested) return null;
-  // A revision's links go to that revision: set_test_files without change writes live.
-  const change = untested.next?.change;
-  if (change && revisionFor(node, change)) {
-    return (
-      `tests: "${node.id}" is in review with no linked tests (revision "${change}"); link the files that verify it with ` +
-      `set_test_files({ node_id: "${node.id}", change: "${change}", add: [...] }).`
-    );
+/** The owners of one file once a live claim yields to the slots of the change that releases it. */
+function effectiveOwners(list: FileClaimant[]): string[] {
+  const others = (c: FileClaimant) => list.filter((o) => o.node !== c.node);
+  return [
+    ...new Set(
+      list
+        .filter((c) => {
+          const rest = others(c);
+          return !(c.change === null && rest.length > 0 && rest.every((o) => o.change !== null && c.releasedBy.has(o.change)));
+        })
+        .map((c) => c.node)
+    ),
+  ].sort();
+}
+
+/** Every file with more than one owner in `view` (plans already removed, `checkView`). */
+export function exclusivityConflicts(view: MindPlanGraph, root: string): { file: string; owners: string[] }[] {
+  const out: { file: string; owners: string[] }[] = [];
+  for (const [file, list] of [...claimantsByFile(view, root).entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const owners = effectiveOwners(list);
+    if (owners.length > 1) out.push({ file, owners });
   }
-  return `tests: "${node.id}" is in review with no linked tests; link the files that verify it with set_test_files.`;
-}
-
-// ---------------------------------------------------------------------------
-// Stale-text warnings
-// ---------------------------------------------------------------------------
-
-const PATH_TOKEN = /`([A-Za-z0-9_.\-][A-Za-z0-9_.\-/]*\/[A-Za-z0-9_.\-/]*)`/g;
-const CHECKBOX_ITEM_LINE = /^([ \t]*)[-*+][ \t]+\[[ xX]\]/;
-const LIST_ITEM_LINE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/;
-const HEADING_LINE = /^#{1,6}[ \t]/;
-
-/**
- * The body without its closed checklist items: they record what was done, not claims about the
- * current code. An item is closed when the completion rule counts it as checked (so an `— n/a:`
- * with no reason stays). Its continuation lines go with it: indented lines and nested non-checkbox
- * bullets, and lazy lines up to a blank line, until the next list item at its level or a heading.
- */
-function withoutClosedChecklistItems(body: string): string {
-  const kept: string[] = [];
-  let closedIndent = -1; // marker indent of the closed item being skipped; -1 when none
-  let afterBlank = false;
-  for (const line of body.split(/\r\n|\r|\n/)) {
-    const checkbox = line.match(CHECKBOX_ITEM_LINE);
-    if (checkbox) {
-      closedIndent = countCheckboxesInText(line).checked === 1 ? checkbox[1].length : -1;
-      afterBlank = false;
-      if (closedIndent < 0) kept.push(line);
-      continue;
-    }
-    if (closedIndent >= 0) {
-      if (line.trim() === "") {
-        afterBlank = true;
-        kept.push(line);
-        continue;
-      }
-      const indent = line.length - line.trimStart().length;
-      const newBlock = HEADING_LINE.test(line) || (LIST_ITEM_LINE.test(line) && indent <= closedIndent);
-      if (!newBlock && (indent > closedIndent || !afterBlank)) {
-        afterBlank = false;
-        continue;
-      }
-      closedIndent = -1;
-    }
-    kept.push(line);
-  }
-  return kept.join("\n");
-}
-
-/** Which stale-text signals to compute. A node still being built is expected to name files it has not written. */
-export type StaleTextScope = { paths: boolean; changed_files: boolean; checkboxes: boolean };
-
-export const STALE_ALL: StaleTextScope = { paths: true, changed_files: true, checkboxes: true };
-export const STALE_PATHS_ONLY: StaleTextScope = { paths: true, changed_files: false, checkboxes: false };
-
-/** Stale-text signals: `warnings` that the text no longer matches the repo, and `info` that is not drift. */
-export type StaleTextSignals = { warnings: string[]; info: string[] };
-
-/** A line that says its paths come into being later ("created at build time"). */
-const AT_BUILD_TIME = /\bat build time\b/i;
-
-/** Planned paths named in one `planned:` line, at most this many shown. */
-const PLANNED_SHOWN = 3;
-
-/**
- * A slot that is still a plan: `draft` or `ready`, and none of its claimed files exists yet. Its
- * missing paths are files it has not written, not drift.
- */
-function isPlanOnlySlot(node: MindPlanNode, slot: "current" | "next", root: string): boolean {
-  const state = slot === "next" && node.next ? node.next.state : node.state;
-  if (state !== "draft" && state !== "ready") return false;
-  const claimed = (slot === "next" && node.next ? node.next.implements : node.implements) ?? [];
-  return !claimed.some((entry) => claimEntryExists(entry, root));
+  return out;
 }
 
 /**
- * Non-blocking signals that the territory text no longer matches the repo, as `warnings`:
- * a body names a path that does not exist, a claim added in place (`added_claims`) is not
- * named by the body, a claimed file changed after the body was last written, or checkboxes
- * are still open. Missing paths of a plan-only slot, and paths on an "at build time" line, are
- * not stale: they come back as one `planned:` line per node in `info`. With `change`, the node's
- * open revision of that change is judged (its file, its claims), whatever `slot` says.
+ * Start (SPEC §5.2 Rule 3): moving `nodeId` (its revision of `change`, or the node) to
+ * `in-progress` must not claim a file a shipped node or another slot being built owns, unless a
+ * revision of the same change that is being built, or starts in the same call, releases it.
+ * `view` is `checkView(graph, [the ids the call moves])` with the slot already in progress.
  */
-export function staleTextWarnings(
+export function assertStartable(view: MindPlanGraph, root: string, nodeId: string): void {
+  const clashes = exclusivityConflicts(view, root).filter((c) => c.owners.includes(nodeId));
+  if (clashes.length === 0) return;
+  const shown = clashes.slice(0, 5).map((c) => `"${c.file}" (also ${c.owners.filter((o) => o !== nodeId).map((o) => `"${o}"`).join(", ")})`);
+  throw blocked(
+    `Start: "${nodeId}" claims files another owner holds: ${shown.join(", ")}${clashes.length > 5 ? `, +${clashes.length - 5} more` : ""}. ` +
+      `Drop the claim, or release it in a revision of the same change first.`
+  );
+}
+
+/**
+ * A claim write's conflicts (SPEC §1.4): the files of `files` that a shipped node claims (unless a
+ * revision of `change` releases it) or another slot of the same change claims. Plans of different
+ * changes may overlap; the second to start is refused by `assertStartable`.
+ */
+export function claimConflicts(
   graph: MindPlanGraph,
   root: string,
-  input: MindPlanNode,
-  slotArg?: "current" | "next",
-  scope: StaleTextScope = STALE_ALL,
-  change?: string
-): StaleTextSignals {
-  const warnings: string[] = [];
-  const info: string[] = [];
-  const revised = change !== undefined && Boolean(revisionFor(input, change));
-  const node = revised ? nodeUnder(input, change!) : input;
-  const slot: "current" | "next" = revised ? "next" : (slotArg ?? (node.next ? "next" : "current"));
-  if (!isPipelineNodeType(node.type)) return { warnings, info };
-  const source = slotSource(node, slot);
-  let body = "";
-  try {
-    if (source.text === null) throw new Error("missing");
-    const split = splitContext(source.text);
-    // Recorded decisions may name paths a later revision removed; they are history, not stale text.
-    body = withoutOwnedSections(split?.body ?? "");
-  } catch {
-    return { warnings, info };
-  }
-
-  const openText = withoutClosedChecklistItems(body);
-  const planOnly = scope.paths && isPlanOnlySlot(node, slot, root);
-  const seen = new Set<string>();
-  const planned: string[] = [];
-  for (const line of scope.paths ? openText.split(/\r?\n/) : []) {
-    for (const m of line.matchAll(PATH_TOKEN)) {
-      const token = m[1];
-      if (seen.has(token)) continue;
-      seen.add(token);
-      if (/[*<>{}]/.test(token) || token.startsWith("mindplan/")) continue;
-      // Relative references point outside the repo root's own layout; their top segment is "." or "..".
-      if (token.startsWith("./") || token.startsWith("../")) continue;
-      const top = token.split("/")[0];
-      // Only repo paths: the first segment must be a real top-level directory.
-      const topAbs = path.join(root, top);
-      if (!fs.existsSync(topAbs) || !fs.statSync(topAbs).isDirectory()) continue;
-      if (fs.existsSync(path.join(root, ...token.replace(/\/$/, "").split("/")))) continue;
-      if (planOnly || AT_BUILD_TIME.test(line)) planned.push(token);
-      else warnings.push(`stale: "${node.id}" body names \`${token}\` which does not exist.`);
-    }
-  }
-  if (planned.length > 0) {
-    const shown = planned.slice(0, PLANNED_SHOWN).map((t) => `\`${t}\``).join(", ");
-    const more = planned.length > PLANNED_SHOWN ? ", ..." : "";
-    info.push(`planned: "${node.id}" names ${planned.length} path(s) not on disk yet (${shown}${more}).`);
-  }
-
-  // Claims a shipped node added in place stay flagged until the live body names them.
-  if (scope.paths && !node.next && !revised) {
-    for (const entry of node.added_claims ?? []) {
-      if (namesPath(body, entry)) continue;
-      warnings.push(
-        `stale: "${node.id}" claims \`${entry}\` added in place without a revision; name it in the body (patch_node_territory).`
-      );
-    }
-  }
-
-  // Compare against the territory file's own mtime, not a recorded timestamp: a fresh checkout
-  // writes code and territory together, so only an edit made after the body counts.
-  let updated = NaN;
-  try {
-    updated = fs.statSync(path.join(root, ...source.relPath.split("/"))).mtimeMs;
-  } catch {
-    /* no territory file: nothing to compare against */
-  }
-  if (scope.changed_files && Number.isFinite(updated)) {
-    const claimed = slot === "next" && node.next ? node.next.implements : node.implements;
-    const newer: string[] = [];
-    for (const f of expandClaims(claimed ?? [], root)) {
-      try {
-        if (fs.statSync(path.join(root, ...f.split("/"))).mtimeMs > updated + 2000) newer.push(f);
-      } catch {
-        /* missing file is a presence concern, not a stale-text one */
+  nodeId: string,
+  files: string[],
+  change: string | null
+): { file: string; owner: string }[] {
+  const byFile = claimantsByFile(graph, root);
+  const out: { file: string; owner: string }[] = [];
+  for (const f of files) {
+    for (const c of byFile.get(f) ?? []) {
+      if (c.node === nodeId) continue;
+      const shippedClash = c.shipped && !(change !== null && c.releasedBy.has(change));
+      const sameChange = !c.shipped && change !== null && c.change === change;
+      if (shippedClash || sameChange) {
+        out.push({ file: f, owner: c.node });
+        break;
       }
     }
-    if (newer.length > 0) {
-      const shown = newer.slice(0, 3).map((f) => `"${f}"`).join(", ");
-      warnings.push(
-        `stale: ${newer.length} claimed file(s) of "${node.id}" changed after its body was last updated ` +
-          `(${shown}${newer.length > 3 ? ", ..." : ""}). Re-read the body against the code.`
-      );
-    }
-  }
-
-  // Items the server closes itself (spec and impl at ship, verify on passing tests) are not stale.
-  const unchecked = scope.checkboxes
-    ? (body.match(/^\s*[-*+]\s+\[ \]/gm) ?? []).length - serverClosedItems(body, node.id).length
-    : 0;
-  if (unchecked > 0) {
-    warnings.push(`stale: "${node.id}" has ${unchecked} unticked checkbox(es); ship Blocks until they are [x].`);
-  }
-  return { warnings, info };
-}
-
-/** A description longer than this warns: descriptions are search rows; detail belongs in the body. */
-export const DESCRIPTION_MAX_CHARS = 300;
-
-/**
- * Words that name who acts. Loose on purpose: an Interaction description that names none of them
- * only warns, and a project can always phrase around it.
- */
-const ACTOR_WORDS = new Set(
-  (
-    "visitor visitors user users customer customers client clients editor editors owner owners admin admins " +
-    "administrator operator operators agent agents human humans developer developers maintainer maintainers " +
-    "guest guests shopper shoppers buyer buyers seller sellers member members reader readers author authors " +
-    "staff team teams manager managers employee employees student students teacher teachers patient patients " +
-    "player players subscriber subscribers merchant merchants host hosts driver drivers rider riders anyone someone " +
-    "people person viewer viewers caller callers reviewer reviewers contributor contributors"
-  ).split(" ")
-);
-
-/** Revision wording that belongs in a revision's body, not in what the node does now. */
-const REVISION_WORDING = /\b(now|no longer|was changed to|used to be|previously|anymore|instead of the old)\b/i;
-
-const comparable = (text: string) =>
-  text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
-    .trim();
-
-/**
- * Description quality warnings (never failures) for one node's active slot: empty or a repeat of
- * the title, longer than `DESCRIPTION_MAX_CHARS`, an Interaction that names no actor, or revision
- * wording ("now", "no longer", "was changed to", …) that belongs in the revision's body. With
- * `change`, the node's open revision of that change is judged (named when it has several).
- */
-export function descriptionWarnings(input: MindPlanNode, change?: string): string[] {
-  if (isInactiveNode(input)) return [];
-  const node = change !== undefined ? nodeUnder(input, change) : input;
-  const title = node.next?.title ?? node.title;
-  const description = (node.next?.description ?? node.description ?? "").trim();
-  // Each open revision is judged on its own; with several, the line names which one.
-  const viewed = node.next?.change;
-  const where = !node.next
-    ? `"${node.id}"`
-    : viewed && (node.open_revisions?.length ?? 0) > 1
-      ? `"${node.id}" (revision "${viewed}")`
-      : `"${node.id}" (next)`;
-  const out: string[] = [];
-  if (!description) {
-    out.push(`description: ${where} has no description; say what the node does in one sentence (search ranks it).`);
-    return out;
-  }
-  if (comparable(description) === comparable(title)) {
-    out.push(`description: ${where} repeats its title; say what the node does, not its name again.`);
-  }
-  if (description.length > DESCRIPTION_MAX_CHARS) {
-    out.push(
-      `description: ${where} is ${description.length} characters (over ${DESCRIPTION_MAX_CHARS}); descriptions are search rows, so move the detail into the body.`
-    );
-  }
-  if (node.type === "Interaction") {
-    const words = comparable(description).split(" ");
-    if (!words.some((w) => ACTOR_WORDS.has(w))) {
-      out.push(`description: ${where} names no actor; say who does what (for example "Visitor sends …").`);
-    }
-  }
-  // A Bug's description describes a regression ("no longer shows the total"): that is its job.
-  const revision = node.type === "Bug" ? null : REVISION_WORDING.exec(description);
-  if (revision) {
-    out.push(
-      `description: ${where} says "${revision[0]}"; a description says what the node does, and the change history belongs in the revision's body.`
-    );
   }
   return out;
 }

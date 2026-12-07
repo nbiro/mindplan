@@ -1,759 +1,299 @@
 /**
- * Graph migrations — the ordered, idempotent passes that bring a mindplan/ tree to the server's
- * migration level: Journey folders moved to capabilities/, legacy territory filenames, legacy config, shipped Atomic Ops, mirror twins,
- * revision backfill from git, the agent files the retired init installed under mindplan/agent/,
- * change labels no open revision backs, and (level 4, level4.ts) legacy next files moved into
- * revision folders, `## Decisions` sections split into decision files, and map.md left to git ignore.
- * upgrade_project runs them; setup_project writes the default config through
- * migrateImplementationPackages. Owned by Foundation f-graph-migrations.
+ * Graph migration (SPEC §1.3): the one idempotent pass that brings a graph at migration level 4
+ * (`mindplan-mcp` 0.27) to level 5. `setup_project` runs it. A graph below level 4 predates this
+ * release and is Blocked until 0.27 has brought it to level 4. Owned by Foundation
+ * f-graph-migrations.
  */
 
 import * as fs from "fs";
 import * as path from "path";
+import { REVISION_EDGE_TYPES, type RevisionEdgeType } from "../f-domain-model/types.js";
+import { loadProjectConfig, writeProjectConfig } from "../f-source-index/config.js";
+import { RM_MAX_RETRIES, notePlanWrite, readFileRetry, writeFileRetry } from "../f-source-index/io.js";
+import { repoRelative } from "../f-source-index/root-scope.js";
+import { parseRuleChecks } from "../f-graph-search/rule-checks.js";
 import {
-  isInactiveNode,
-  isPipelineNodeType,
-  type FoundationRole,
-} from "../f-domain-model/types.js";
-import {
-  hotspotSettings,
-  loadProjectConfig as loadSourceConfig,
-  writeProjectConfig,
-  type MindPlanProjectConfig,
-} from "../f-source-index/config.js";
-import {
-  RM_MAX_RETRIES,
-  readFileRetry,
-  withTransientRetry,
-  writeFileRetry,
-  notePlanWrite,
-} from "../f-source-index/io.js";
-import {
-  inferredSplits,
-  nodeShipHistory,
-  replayChurn,
-  shipTimesOf,
-  type ShipRecord,
-} from "../f-compiler-rules/ship-history.js";
-import {
-  AGENT_DIR,
   MINDPLAN_DIR,
-  agentRoot,
-  implementationDir,
-  implementationRelativePath,
-  drainRemovedLegacyFiles,
+  listNodeFolders,
   liveMdxFilename,
   loadGraph,
   mindplanRoot,
-  nextMdxFilename,
+  parseFrontmatter,
   projectRoot,
-  removeLegacyIfIdNamedExists,
-  removeLegacyMirror,
-  writeImplementsFrontmatter,
-  stripLiveAtomicOps,
-  writeChangeFrontmatter,
-  writeRevisionFields,
-  writeRoleFrontmatter,
 } from "../f-territory-store/store.js";
 import {
-  ignoreDerivedMap,
-  moveNextToRevisions,
-  splitDecisionSections,
-  type DecisionsSplit,
-  type RevisionMoved,
-} from "./level4.js";
+  REVISIONS_DIR,
+  WHY_MAX_CHARS,
+  formatRevisionFile,
+  liveSideOf,
+  openRevision,
+  parseRevisionFile,
+  revisionFolderNames,
+  writeRevisionDelta,
+} from "../f-territory-store/revisions.js";
+import { applyDelta, baseOf, revisionFor } from "../f-revision-model/index.js";
+import { loadProjectBrief } from "../f-territory-store/project.js";
 
-export type { DecisionsSplit, RevisionMoved } from "./level4.js";
+/** The migration level this server brings a graph to. */
+export const MIGRATION_LEVEL = 5;
 
-function roleFromDescription(description: string): FoundationRole {
-  if (/^Assembler\b/i.test(description)) return "assembler";
-  if (/^Design system\b/i.test(description)) return "design-system";
-  if (/^Adapter\b/i.test(description)) return "adapter";
-  if (/^Infra\b/i.test(description)) return "infra";
-  return "infra";
+/** The lowest level the level-5 migration starts from. */
+export const MIGRATION_FROM = 4;
+
+/** What one run of the level-5 migration changed. */
+export type MigrationReport = {
+  stateMoved: string[];
+  plannedEdgesConverted: string[];
+  revisionsRewritten: string[];
+  fieldsRemoved: string[];
+  headingsRenamed: string[];
+  checklistCleaned: string[];
+  attachmentsRemoved: string[];
+  confirmationsRemoved: string[];
+  configCleaned: boolean;
+  leftovers: string[];
+};
+
+const LEGACY_SCALARS = ["revisions", "churn", "churn_behavior", "churn_wiring", "churn_at", "split_at"];
+const LEGACY_LISTS = ["split_into", "added_claims", "planned"];
+const HEADING_RENAMES: [RegExp, string][] = [
+  [/^## (PRD \/ Execution Logic|Execution Logic|PRD)[ \t]*$/gm, "## Behavior"],
+  [/^## Shared Substrate Spec[ \t]*$/gm, "## Contract"],
+];
+const DEFAULT_ITEM = /^[ \t]*[-*+][ \t]+\[[ xX]\][^\n]*\{#(spec|impl|verify)(?:[ \t]+(?:build|review|deploy))?\}[^\n]*\n?/gm;
+const KIND_TAG = /\{#([a-z0-9-]+)[ \t]+(?:build|review|deploy)\}/g;
+
+function eolOf(text: string): "\n" | "\r\n" {
+  return text.includes("\r\n") ? "\r\n" : "\n";
 }
 
-function collectPackageFiles(absDir: string, relDir: string): string[] {
-  const out: string[] = [];
-  if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return out;
-  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
-    const rel = `${relDir}/${entry.name}`;
-    const abs = path.join(absDir, entry.name);
-    if (entry.isDirectory()) {
-      out.push(...collectPackageFiles(abs, rel));
-    } else if (entry.isFile() && entry.name !== ".gitkeep") {
-      out.push(rel.split(path.sep).join("/"));
+/** Split normalized text into frontmatter inner lines and body; null without frontmatter. */
+function splitRaw(text: string): { inner: string; body: string } | null {
+  const m = /^---\n([\s\S]*?)\n---\n?/.exec(text);
+  if (!m) return null;
+  return { inner: m[1], body: text.slice(m[0].length) };
+}
+
+function joinRaw(inner: string, body: string): string {
+  return `---\n${inner}\n---\n${body.startsWith("\n") ? body : `\n${body}`}`;
+}
+
+/** Removes the legacy scalars and lists from frontmatter lines; returns the names removed. */
+function stripLegacyFields(inner: string): { inner: string; removed: string[] } {
+  const removed: string[] = [];
+  let out = inner;
+  for (const key of LEGACY_SCALARS) {
+    const re = new RegExp(`^${key}:.*(\\n|$)`, "m");
+    if (re.test(out)) {
+      out = out.replace(re, "");
+      removed.push(key);
     }
   }
+  for (const key of LEGACY_LISTS) {
+    const re = new RegExp(`^${key}:[^\\n]*(\\n[ \\t]+-[^\\n]*)*(\\n|$)`, "m");
+    if (re.test(out)) {
+      out = out.replace(re, "");
+      removed.push(key);
+    }
+  }
+  return { inner: out.replace(/\n+$/, ""), removed };
+}
+
+/** The `why` of a level-4 revision: its legacy `reason`, else a note that it predates level 5. */
+function legacyWhy(raw: string): string {
+  const fm = splitRaw(raw.replace(/\r\n/g, "\n"))?.inner ?? "";
+  const m = /^reason:[ \t]*(.*)$/m.exec(fm);
+  const reason = (m?.[1] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+  const why = reason || "Opened before migration level 5.";
+  return why.length > WHY_MAX_CHARS ? `${why.slice(0, WHY_MAX_CHARS - 1)}…` : why;
+}
+
+/** Renames the level-4 headings; true when the body changed. */
+function renameHeadings(body: string): string {
+  let out = body;
+  for (const [re, to] of HEADING_RENAMES) out = out.replace(re, to);
   return out;
 }
 
-/**
- * Migrate legacy implementation_packages config and seed implements/role.
- * One-time server-side write — works on shipped nodes without open_next.
- */
-export function migrateImplementationPackages(): {
-  migrated: boolean;
-  config: MindPlanProjectConfig;
-  seeded_implements: number;
-  seeded_roles: number;
-} {
-  const configPath = path.join(projectRoot(), MINDPLAN_DIR, "config.json");
-  let legacyMode: "required" | "off" | null = null;
+/** Drops the default items and kind tags, and a checklist section left with nothing in it. */
+function cleanChecklist(body: string): string {
+  let out = body.replace(DEFAULT_ITEM, "").replace(KIND_TAG, "{#$1}");
+  out = out.replace(/^## (Atomic Ops|Checklist)[ \t]*\n(\s*\n)*(?=## |$(?![\s\S]))/gm, "");
+  return out;
+}
 
-  if (fs.existsSync(configPath)) {
-    let raw: unknown;
-    try {
-      raw = JSON.parse(fs.readFileSync(configPath, "utf-8")) as unknown;
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Blocked: invalid mindplan/config.json: could not parse JSON (${detail}). Fix or delete the file.`
-      );
-    }
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      const obj = raw as Record<string, unknown>;
-      if ("implementation_packages" in obj) {
-        const mode = obj.implementation_packages;
-        if (mode !== "required" && mode !== "off") {
-          throw new Error(
-            `Blocked: invalid mindplan/config.json: "implementation_packages" must be "required" or "off" (got ${JSON.stringify(mode)}).`
-          );
-        }
-        legacyMode = mode;
-      } else if ("sources" in obj && "exclude" in obj) {
-        // Already migrated
-        return {
-          migrated: false,
-          config: {
-            sources: Array.isArray(obj.sources) ? (obj.sources as string[]) : ["src/**"],
-            exclude: Array.isArray(obj.exclude) ? (obj.exclude as string[]) : [],
-          },
-          seeded_implements: 0,
-          seeded_roles: 0,
-        };
-      }
-    }
-  }
+/** Drops an `## Attachments` section that links nothing. */
+function dropEmptyAttachments(body: string): string {
+  return body.replace(/^## Attachments[ \t]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m, (section, content: string) =>
+    /\]\(/.test(content) ? section : ""
+  );
+}
 
-  const config: MindPlanProjectConfig =
-    legacyMode === "off"
-      ? { sources: [], exclude: [] }
-      : { sources: ["src/**"], exclude: [] };
+function tidy(body: string): string {
+  return body.replace(/\n{3,}/g, "\n\n");
+}
 
-  const force = legacyMode !== null || !fs.existsSync(configPath);
-  writeProjectConfig(config, { force });
+function writeIfChanged(abs: string, before: string, after: string): boolean {
+  if (after === before) return false;
+  writeFileRetry(abs, after);
+  return true;
+}
 
-  let seeded_implements = 0;
-  let seeded_roles = 0;
-
-  // Only seed from packages when migrating legacy configs (or first-time write with no prior sources).
-  const shouldSeed = legacyMode !== null;
-
-  if (shouldSeed) {
-    let graph;
-    try {
-      graph = loadGraph();
-    } catch {
-      return { migrated: true, config, seeded_implements, seeded_roles };
-    }
-
-    const seedPackages = legacyMode === "required";
-    const emptyImplements = legacyMode === "off";
-
-    for (const node of graph.nodes) {
-      if (!isPipelineNodeType(node.type)) continue;
-
-      if (node.type === "Foundation" && !node.role) {
-        const role = roleFromDescription(node.description);
-        writeRoleFrontmatter(node, role, "current");
-        seeded_roles++;
-        if (node.next && !node.next.role) {
-          writeRoleFrontmatter(node, role, "next");
-        }
-      }
-
-      if (emptyImplements) {
-        if (!node.implements) {
-          writeImplementsFrontmatter(node, [], "current");
-        }
-        continue;
-      }
-
-      if (!seedPackages) continue;
-
-      const relRoot = implementationRelativePath(node);
-      const absRoot = implementationDir(node);
-      if (!relRoot || !absRoot) continue;
-
-      const files =
-        fs.existsSync(absRoot) && fs.statSync(absRoot).isDirectory()
-          ? collectPackageFiles(absRoot, relRoot)
-          : [];
-
-      const claim = files.length > 0 ? [`${relRoot}/`] : [];
-
-      if (claim.length > 0 && !(node.implements && node.implements.length > 0)) {
-        writeImplementsFrontmatter(node, claim, "current");
-        seeded_implements++;
-      }
-      if (
-        node.next &&
-        claim.length > 0 &&
-        !(node.next.implements && node.next.implements.length > 0)
-      ) {
-        writeImplementsFrontmatter(node, claim, "next");
-      }
-    }
-  }
-
-  return {
-    migrated: legacyMode !== null,
-    config,
-    seeded_implements,
-    seeded_roles,
+/** Runs the level-5 migration on the graph at the project root. Idempotent. */
+export function migrateToLevel5(): MigrationReport {
+  const root = projectRoot();
+  const report: MigrationReport = {
+    stateMoved: [],
+    plannedEdgesConverted: [],
+    revisionsRewritten: [],
+    fieldsRemoved: [],
+    headingsRenamed: [],
+    checklistCleaned: [],
+    attachmentsRemoved: [],
+    confirmationsRemoved: [],
+    configCleaned: false,
+    leftovers: [],
   };
-}
-
-const LEGACY_LIVE_FILENAME = "current.mdx";
-const LEGACY_NEXT_FILENAME = "next.mdx";
-
-/** Type folders that may hold an evolution file. Capabilities and Bugs must not. */
-const EVOLUTION_TYPE_DIRS = new Set(["foundations", "interactions", "interfaces"]);
-
-const TERRITORY_TYPE_DIRS = [
-  "capabilities",
-  "foundations",
-  "interactions",
-  "interfaces",
-  "bugs",
-] as const;
-
-export type LegacyTerritoryRename = {
-  from: string;
-  to: string;
-  action: "renamed" | "removed";
-};
-
-/** Init stopped after zero or more territory renames. `applied` already happened on disk. */
-export class LegacyTerritoryMigrationError extends Error {
-  readonly applied: LegacyTerritoryRename[];
-  constructor(message: string, applied: LegacyTerritoryRename[]) {
-    super(message);
-    this.name = "LegacyTerritoryMigrationError";
-    this.applied = applied;
+  const planned: { id: string; change: string; type: RevisionEdgeType; target: string }[] = [];
+  // Revisions that were current against live before this pass: renaming a heading or dropping an
+  // empty section is not a live change, so they get a fresh base below instead of reading as stale.
+  const currentBefore = new Set<string>();
+  for (const node of loadGraph().nodes) {
+    for (const rev of node.open_revisions ?? []) if (rev.live_changed.length === 0) currentBefore.add(`${node.id}@${rev.change}`);
   }
-}
 
-function territoryFileRel(dirName: string, id: string, filename: string): string {
-  return path.posix.join(MINDPLAN_DIR, dirName, id, filename);
-}
-
-function manualRenameFailure(fromRel: string, toRel: string, err: unknown): Error {
-  const detail = err instanceof Error ? err.message : String(err);
-  return new Error(
-    `Blocked: could not rename ${fromRel} to ${toRel} (${detail}). Fix ${fromRel} by hand, then call upgrade_project again.`
-  );
-}
-
-function renameLegacyTerritoryFile(
-  folder: string,
-  dirName: string,
-  id: string,
-  fromName: string,
-  toName: string,
-  slot: "current" | "next"
-): LegacyTerritoryRename | null {
-  const fromAbs = path.join(folder, fromName);
-  const toAbs = path.join(folder, toName);
-  const fromRel = territoryFileRel(dirName, id, fromName);
-  const toRel = territoryFileRel(dirName, id, toName);
-  if (fromName === toName) return null;
-  const folderRel = path.posix.join(MINDPLAN_DIR, dirName, id);
-  if (removeLegacyIfIdNamedExists(folder, id, slot, folderRel)) {
-    return { from: fromRel, to: toRel, action: "removed" };
-  }
-  if (!fs.existsSync(fromAbs)) return null;
-  if (fs.existsSync(toAbs)) {
-    try {
-      if (fs.realpathSync.native(fromAbs) === fs.realpathSync.native(toAbs)) return null;
-    } catch {
-      // Distinct paths that cannot be resolved still go through rename and surface a manual fix.
+  for (const folder of listNodeFolders(root)) {
+    const live = path.join(folder.abs, liveMdxFilename(folder.id));
+    if (!fs.existsSync(live)) continue;
+    const raw = readFileRetry(live);
+    const eol = eolOf(raw);
+    const text = raw.replace(/\r\n/g, "\n");
+    const split = splitRaw(text);
+    if (!split) continue;
+    let { inner, body } = split;
+    const fm = parseFrontmatter(raw);
+    for (const p of fm?.planned ?? []) planned.push({ id: folder.id, change: p.change, type: p.type, target: p.target });
+    const state = /^state:\s*(.*)$/m.exec(inner)?.[1]?.trim();
+    if (state === "in-review") {
+      inner = inner.replace(/^state:.*$/m, `state: ${folder.type === "Bug" ? "fixing" : "in-progress"}`);
+      report.stateMoved.push(folder.id);
     }
-  }
-  notePlanWrite(fromAbs);
-  notePlanWrite(toAbs);
-  try {
-    fs.renameSync(fromAbs, toAbs);
-  } catch (err) {
-    throw manualRenameFailure(fromRel, toRel, err);
-  }
-  return { from: fromRel, to: toRel, action: "renamed" };
-}
+    const stripped = stripLegacyFields(inner);
+    inner = stripped.inner;
+    if (stripped.removed.length) report.fieldsRemoved.push(`${folder.id}: ${stripped.removed.join(", ")}`);
+    const renamed = renameHeadings(body);
+    if (renamed !== body) report.headingsRenamed.push(folder.id);
+    const cleaned = folder.type === "Bug" ? renamed : cleanChecklist(renamed);
+    if (cleaned !== renamed) report.checklistCleaned.push(folder.id);
+    body = tidy(dropEmptyAttachments(cleaned));
+    writeIfChanged(live, raw, joinRaw(inner, body).replace(/\n/g, eol));
 
-function directoryEntries(typePath: string): fs.Dirent[] {
-  return fs
-    .readdirSync(typePath, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/**
- * Evolution filenames under capabilities/bugs. The live file is skipped when its name
- * collides with `next.mdx` (id `next`).
- */
-function illegalEvolutionRels(folder: string, dirName: string, id: string): string[] {
-  if (EVOLUTION_TYPE_DIRS.has(dirName)) return [];
-  const live = liveMdxFilename(id).toLowerCase();
-  const next = nextMdxFilename(id).toLowerCase();
-  const rels: string[] = [];
-  for (const name of fs.readdirSync(folder)) {
-    const lower = name.toLowerCase();
-    if (lower === live) continue;
-    if (lower !== LEGACY_NEXT_FILENAME && lower !== next) continue;
-    const abs = path.join(folder, name);
-    if (!fs.statSync(abs).isFile()) continue;
-    rels.push(territoryFileRel(dirName, id, name));
-  }
-  return rels;
-}
-
-/**
- * Renames legacy `current.mdx` / `next.mdx` to `<id>.mdx` / `<id>.next.mdx`.
- * Idempotent when files are already id-named. Runs before graph load.
- * Illegal evolution files are refused before any rename. A later filesystem failure
- * throws LegacyTerritoryMigrationError carrying the renames already applied.
- */
-export function migrateLegacyTerritoryFilenames(): LegacyTerritoryRename[] {
-  const root = mindplanRoot();
-  if (!fs.existsSync(root)) return [];
-  const renamed: LegacyTerritoryRename[] = [];
-  try {
-    const illegal: string[] = [];
-    for (const dirName of TERRITORY_TYPE_DIRS) {
-      const typePath = path.join(root, dirName);
-      if (!fs.existsSync(typePath)) continue;
-      for (const entry of directoryEntries(typePath)) {
-        illegal.push(...illegalEvolutionRels(path.join(typePath, entry.name), dirName, entry.name));
+    // Attachments: an empty folder goes; one with real files stays for the user to move.
+    const att = path.join(folder.abs, "attachments");
+    if (fs.existsSync(att)) {
+      const real = fs.readdirSync(att).filter((n) => n !== ".gitkeep");
+      if (real.length === 0) {
+        notePlanWrite(att);
+        fs.rmSync(att, { recursive: true, force: true, maxRetries: RM_MAX_RETRIES });
+        report.attachmentsRemoved.push(folder.id);
+      } else {
+        report.leftovers.push(`${repoRelative(att)} holds ${real.length} file(s); attachments are gone in this release: move them out of mindplan/.`);
       }
     }
-    if (illegal.length > 0) {
-      const listed = [...illegal].sort().join(", ");
-      const fix = illegal.length === 1 ? illegal[0] : "these files";
-      throw new LegacyTerritoryMigrationError(
-        `Blocked: cannot rename ${listed}. Evolution files are not allowed under capabilities or bugs. Fix ${fix} by hand, then call upgrade_project again.`,
-        []
-      );
+    const confirmed = path.join(folder.abs, "confirmed.json");
+    if (fs.existsSync(confirmed)) {
+      notePlanWrite(confirmed);
+      fs.rmSync(confirmed, { force: true, maxRetries: RM_MAX_RETRIES });
+      report.confirmationsRemoved.push(folder.id);
     }
 
-    for (const dirName of TERRITORY_TYPE_DIRS) {
-      const typePath = path.join(root, dirName);
-      if (!fs.existsSync(typePath)) continue;
-      for (const entry of directoryEntries(typePath)) {
-        const id = entry.name;
-        const folder = path.join(typePath, id);
-        try {
-          const live = renameLegacyTerritoryFile(
-            folder,
-            dirName,
-            id,
-            LEGACY_LIVE_FILENAME,
-            liveMdxFilename(id),
-            "current"
-          );
-          if (live) renamed.push(live);
-          if (!EVOLUTION_TYPE_DIRS.has(dirName)) continue;
-          const next = renameLegacyTerritoryFile(
-            folder,
-            dirName,
-            id,
-            LEGACY_NEXT_FILENAME,
-            nextMdxFilename(id),
-            "next"
-          );
-          if (next) renamed.push(next);
-        } catch (err) {
-          if (err instanceof LegacyTerritoryMigrationError) throw err;
-          const message = err instanceof Error ? err.message : String(err);
-          throw new LegacyTerritoryMigrationError(message, [...renamed]);
-        }
+    // Revisions: parse (in-review → in-progress, conflicts → live_changed) and write in the new format.
+    for (const change of revisionFolderNames(folder.abs)) {
+      const file = path.join(folder.abs, REVISIONS_DIR, change, liveMdxFilename(folder.id));
+      if (!fs.existsSync(file)) continue;
+      const revRaw = readFileRetry(file);
+      const parsed = parseRevisionFile(revRaw, folder.id);
+      // A level-4 revision was opened on purpose: carry its reason as the why, so it takes text edits.
+      if (!parsed.revision.why) parsed.revision.why = legacyWhy(revRaw);
+      const revBody = tidy(dropEmptyAttachments(cleanChecklist(renameHeadings(parsed.body.replace(/\r\n/g, "\n")))));
+      const revAtt = path.join(folder.abs, REVISIONS_DIR, change, "attachments");
+      if (fs.existsSync(revAtt) && fs.readdirSync(revAtt).every((n) => n === ".gitkeep")) {
+        fs.rmSync(revAtt, { recursive: true, force: true, maxRetries: RM_MAX_RETRIES });
       }
-    }
-    return renamed;
-  } finally {
-    drainRemovedLegacyFiles();
-  }
-}
-
-/** The folder Capabilities lived in before migration level 3, when the type was named Journey. */
-export const LEGACY_CAPABILITY_DIR = "journeys";
-const CAPABILITY_DIR = "capabilities";
-
-/** Scaffold stubs create_node wrote before level 3, and what they read now (the shape check matches the new ones). */
-const LEGACY_CAPABILITY_STUBS: [string, string][] = [
-  [
-    "_Name the domain capability this Journey owns and which use cases belong inside it. Journey titles alone should scream the product purpose — not the tech stack._",
-    "_Say what the product does in this Capability and which use cases belong inside it. Capability titles alone should scream the product purpose — not the tech stack._",
-  ],
-  [
-    "_Interactions link here via `belongs_to` in their frontmatter. The Journey state is computed automatically from member Interactions._",
-    "_Interactions link here via `belongs_to` in their frontmatter. The Capability state is computed automatically from member Interactions._",
-  ],
-];
-
-/** The live file of a node folder (<id>.mdx, or legacy current.mdx), or null when it has none. */
-function liveFileIn(folder: string, id: string): string | null {
-  for (const name of [liveMdxFilename(id), LEGACY_LIVE_FILENAME]) {
-    const abs = path.join(folder, name);
-    if (fs.existsSync(abs)) return abs;
-  }
-  return null;
-}
-
-/** Folders under mindplan/journeys/ that hold a live file: folders without one are not nodes. */
-function legacyCapabilityFolders(): fs.Dirent[] {
-  const legacy = path.join(mindplanRoot(), LEGACY_CAPABILITY_DIR);
-  if (!fs.existsSync(legacy)) return [];
-  return directoryEntries(legacy).filter((e) => liveFileIn(path.join(legacy, e.name), e.name) !== null);
-}
-
-/** True when mindplan/journeys/ holds at least one node folder (one with a live file). */
-export function hasLegacyCapabilityFolders(): boolean {
-  try {
-    return legacyCapabilityFolders().length > 0;
-  } catch {
-    return false;
-  }
-}
-
-/** Rewrites the type line of the first frontmatter block and the old scaffold stubs; keeps line endings. */
-function rewriteCapabilityFile(abs: string): void {
-  const raw = readFileRetry(abs);
-  const fm = /^(---\r?\n)([\s\S]*?)(\r?\n---)/.exec(raw);
-  let next = raw;
-  if (fm) {
-    const head = fm[2]!.replace(/^type:[ \t]*(["']?)Journey\1[ \t]*$/m, "type: Capability");
-    next = fm[1]! + head + fm[3]! + raw.slice(fm[0].length);
-  }
-  for (const [from, to] of LEGACY_CAPABILITY_STUBS) next = next.split(from).join(to);
-  if (next !== raw) writeFileRetry(abs, next);
-}
-
-/**
- * Level 3. Moves every mindplan/journeys/<id>/ node folder, attachments included, to
- * mindplan/capabilities/<id>/, rewriting \`type: Journey\` in its live file to \`type: Capability\`
- * (and the scaffold stubs create_node wrote) before the move, and removes journeys/ once it holds
- * no node folder and nothing but \`.gitkeep\` or empty folders. Every run also repairs the live
- * file of every capabilities/<id>/ folder, so a folder moved by hand, or one whose rewrite failed,
- * is fixed by the next upgrade. Ids and other body text stay as they are. Runs before any graph
- * load, since the store reads only capabilities/. An id in both folders, or a failed rewrite or
- * move, throws LegacyTerritoryMigrationError carrying the moves made before it. Idempotent.
- * Returns the moved ids, sorted.
- */
-export function migrateJourneysToCapabilities(): string[] {
-  const root = mindplanRoot();
-  const legacy = path.join(root, LEGACY_CAPABILITY_DIR);
-  const target = path.join(root, CAPABILITY_DIR);
-  const moved: LegacyTerritoryRename[] = [];
-  for (const entry of legacyCapabilityFolders()) {
-    const id = entry.name;
-    const fromRel = path.posix.join(MINDPLAN_DIR, LEGACY_CAPABILITY_DIR, id);
-    const toRel = path.posix.join(MINDPLAN_DIR, CAPABILITY_DIR, id);
-    const fromAbs = path.join(legacy, id);
-    const toAbs = path.join(target, id);
-    if (fs.existsSync(toAbs)) {
-      throw new LegacyTerritoryMigrationError(
-        `Blocked: cannot move ${fromRel} to ${toRel}: a Capability with id "${id}" already exists. Keep one of the two folders, delete the other by hand, then call upgrade_project again.`,
-        moved
-      );
-    }
-    try {
-      rewriteCapabilityFile(liveFileIn(fromAbs, id)!);
-      fs.mkdirSync(target, { recursive: true });
-      notePlanWrite(fromAbs);
-      notePlanWrite(toAbs);
-      withTransientRetry(() => fs.renameSync(fromAbs, toAbs));
-    } catch (err) {
-      throw new LegacyTerritoryMigrationError(manualRenameFailure(fromRel, toRel, err).message, moved);
-    }
-    moved.push({ from: fromRel, to: toRel, action: "renamed" });
-  }
-  if (fs.existsSync(target)) {
-    for (const entry of directoryEntries(target)) {
-      const live = liveFileIn(path.join(target, entry.name), entry.name);
-      if (!live) continue;
-      try {
-        rewriteCapabilityFile(live);
-      } catch (err) {
-        const rel = path.posix.join(MINDPLAN_DIR, CAPABILITY_DIR, entry.name, path.basename(live));
-        const detail = err instanceof Error ? err.message : String(err);
-        throw new LegacyTerritoryMigrationError(
-          `Blocked: could not rewrite ${rel} (${detail}). Close what holds it, then call upgrade_project again.`,
-          moved
-        );
-      }
+      const out = formatRevisionFile(folder.id, folder.type, parsed.revision, revBody, eolOf(revRaw));
+      if (writeIfChanged(file, revRaw, out)) report.revisionsRewritten.push(`${folder.id}@${change}`);
     }
   }
-  if (fs.existsSync(legacy) && legacyLeftoversOnly(legacy)) {
-    notePlanWrite(legacy);
-    fs.rmSync(legacy, { recursive: true, force: true, maxRetries: RM_MAX_RETRIES });
-  }
-  return moved.map((m) => path.posix.basename(m.to)).sort();
-}
 
-/** True when a folder holds only \`.gitkeep\` files and folders that hold nothing else. */
-function legacyLeftoversOnly(dir: string): boolean {
-  return fs.readdirSync(dir, { withFileTypes: true }).every((e) =>
-    e.isDirectory() ? legacyLeftoversOnly(path.join(dir, e.name)) : e.name === ".gitkeep"
-  );
-}
-
-export type MirrorRemovalSkip = {
-  node_id: string;
-  reason: string;
-};
-
-export type MirrorRemovalResult = {
-  /** Repo-relative paths deleted (each next file, and an emptied `next-attachments/`). */
-  removed: string[];
-  skipped: MirrorRemovalSkip[];
-};
-
-
-/**
- * Removes the Atomic Ops a release before 0.7.0 left on shipped Foundations, Interactions, and
- * Interfaces, so each shows its current state; an open next file keeps its own list. Returns the ids it changed, or none
- * when the graph cannot load.
- */
-export function dropShippedAtomicOps(): string[] {
-  let graph;
-  try {
-    graph = loadGraph();
-  } catch {
-    return [];
-  }
-  const dropped: string[] = [];
+  // Revisions recorded no edge or claim hash before level 5: hash live as it is now. A revision that
+  // was current before this pass takes the whole base of migrated live.
+  const graph = loadGraph();
   for (const node of graph.nodes) {
-    if (!isPipelineNodeType(node.type) || !node.shipped_at || node.state === "cancelled") continue;
-    try {
-      if (stripLiveAtomicOps(node)) dropped.push(node.id);
-    } catch {
-      // An unreadable live file fails the check; there is nothing to strip there.
-    }
-  }
-  return dropped;
-}
-
-/**
- * Deletes the `state: mirror` next files releases before 0.8.0 kept beside shipped nodes (a node
- * now has a next file only while a revision is open). An open revision is never touched. Returns
- * nothing when the graph cannot load (e.g. mid-migration incomplete fixtures).
- */
-export function removeLegacyMirrorTwins(): MirrorRemovalResult {
-  let graph;
-  try {
-    graph = loadGraph();
-  } catch {
-    return { removed: [], skipped: [] };
-  }
-  const removed: string[] = [];
-  const skipped: MirrorRemovalSkip[] = [];
-  for (const node of graph.nodes) {
-    if (!isPipelineNodeType(node.type) || node.next) continue;
-    try {
-      removed.push(...removeLegacyMirror(node));
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      skipped.push({ node_id: node.id, reason });
-    }
-  }
-  return { removed, skipped };
-}
-
-type Backfill = { revisionsBackfilled: string[]; splitsFound: Record<string, string[]> };
-
-/**
- * Writes `revisions` and `churn` (and `split_at` / `split_into`) on every shipped Foundation,
- * Interaction, and Interface that lacks them, from the git history of its live file (`shipHistory`,
- * f-compiler-rules): each distinct `shipped_at` is a ship (plus one when the working tree holds a
- * ship not yet committed). A split is inferred only for a Foundation whose claimed files moved to a
- * newly shipped Foundation it then depends_on (`inferredSplits`); a new dependency alone is not one.
- * Outside git a node gets `revisions: 1`; a file git has not seen at its path waits for a later
- * upgrade. Nodes that already carry both fields are left alone, so a second run writes nothing.
- */
-export function backfillRevisions(): Backfill {
-  const result: Backfill = { revisionsBackfilled: [], splitsFound: {} };
-  let graph;
-  try {
-    graph = loadGraph();
-  } catch {
-    return result;
-  }
-  const shipped = graph.nodes.filter(
-    (n) => isPipelineNodeType(n.type) && n.shipped_at && n.state !== "cancelled"
-  );
-  const todo = shipped.filter((n) => n.revisions === undefined || n.churn === undefined);
-  if (todo.length === 0) return result;
-  const halfLife = hotspotSettings(loadSourceConfig()).half_life_days;
-  // History is needed for the nodes to write, plus every Foundation when one of them is a Foundation
-  // (a split's parts are Foundations, and their first ship and claims date and confirm the split).
-  const needed = new Set(todo.map((n) => n.id));
-  if (todo.some((n) => n.type === "Foundation")) for (const n of shipped) if (n.type === "Foundation") needed.add(n.id);
-  const histories = new Map<string, ShipRecord[] | null>();
-  for (const node of shipped) {
-    if (needed.has(node.id)) histories.set(node.id, nodeShipHistory(node));
-  }
-  for (const node of todo) {
-    const history = histories.get(node.id);
-    // In git but never committed at this path (a rename this upgrade just made): wait for the commit,
-    // so a later upgrade counts the real history instead of stamping 1 for good.
-    if (history !== null && history !== undefined && history.length === 0) continue;
-    const ships = history ?? [];
-    const shipTimes = shipTimesOf(node, ships);
-    const splits = inferredSplits(graph, node, ships, histories);
-    const splitShips = new Set(splits.keys());
-    const lastSplit = Math.max(-1, ...splitShips);
-    const parts = [...new Set([...splits.values()].flat())].sort();
-    const churn = replayChurn(shipTimes, splitShips, halfLife);
-    let wrote: boolean;
-    try {
-      wrote = writeRevisionFields(node, {
-        revisions: node.revisions ?? Math.max(1, shipTimes.length),
-        churn,
-        ...(lastSplit >= 0 ? { split_at: lastSplit + 1, split_into: parts } : {}),
+    for (const rev of node.open_revisions ?? []) {
+      const wasCurrent = currentBefore.has(`${node.id}@${rev.change}`) && Object.keys(rev.base.scalars).length > 0;
+      if (!wasCurrent && rev.base.edges !== undefined && rev.base.implements !== undefined) continue;
+      const full = baseOf({
+        ...liveSideOf(node),
+        edges: Object.fromEntries(REVISION_EDGE_TYPES.map((t) => [t, node[t] ?? []])),
+        implements: applyDelta(node.implements, { add: [], remove: [] }),
       });
-    } catch {
-      continue; // An unreadable live file fails the check; there is nothing to stamp.
-    }
-    if (!wrote) continue;
-    result.revisionsBackfilled.push(node.id);
-    if (lastSplit >= 0) result.splitsFound[node.id] = parts;
-  }
-  return result;
-}
-
-/**
- * Deletes mindplan/agent/, the playbook, skills, integrations, and MCP example the retired init
- * copied there; the server now serves the playbook and skills itself. Returns the repo-relative
- * paths of the files it deleted (none when the folder is absent).
- */
-export function removeRetiredAgentFiles(): string[] {
-  const root = agentRoot();
-  if (!fs.existsSync(root)) return [];
-  const removed: string[] = [];
-  const walk = (abs: string, rel: string): void => {
-    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
-      const childAbs = path.join(abs, entry.name);
-      const childRel = `${rel}/${entry.name}`;
-      if (entry.isDirectory()) walk(childAbs, childRel);
-      else removed.push(childRel);
-    }
-  };
-  walk(root, path.posix.join(MINDPLAN_DIR, AGENT_DIR));
-  notePlanWrite(root);
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: RM_MAX_RETRIES });
-  return removed.sort();
-}
-
-/** A change label the label migration removed. */
-export type ClearedChangeLabel = { node_id: string; change: string };
-
-/**
- * Level 2. Strips the `change` and `change_ref` scalars from the live file of every shipped,
- * active pipeline node, with or without an open next: the change labels releases before 0.15.0
- * wrote (an open next's own change lives on the next file, and `open_next` used to copy a label
- * there while leaving it on live). Only revisions carry a change id now, so every such scalar is
- * leftover state. Idempotent: once none is left it changes nothing. Returns the cleared labels, sorted by
- * node id.
- */
-export function clearStaleChangeLabels(): ClearedChangeLabel[] {
-  let graph;
-  try {
-    graph = loadGraph();
-  } catch {
-    return [];
-  }
-  const cleared: ClearedChangeLabel[] = [];
-  const labeled = graph.nodes
-    .filter((n) => isPipelineNodeType(n.type) && n.shipped_at && !isInactiveNode(n) && (n.change || n.change_ref))
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  for (const node of labeled) {
-    const change = node.change ?? "";
-    try {
-      writeChangeFrontmatter(
-        node,
-        { ...(node.change ? { change: "" } : {}), ...(node.change_ref ? { change_ref: "" } : {}) },
-        "current"
-      );
-      cleared.push({ node_id: node.id, change });
-    } catch {
-      continue; // An unreadable live file fails the check; there is nothing to clear.
+      const revFile = path.join(root, MINDPLAN_DIR, folderOf(node.type), node.id, REVISIONS_DIR, rev.change, liveMdxFilename(node.id));
+      const revRaw = readFileRetry(revFile);
+      const parsed = parseRevisionFile(revRaw, node.id);
+      parsed.revision.base = wasCurrent ? full : { ...parsed.revision.base, edges: full.edges, implements: full.implements };
+      writeIfChanged(revFile, revRaw, formatRevisionFile(node.id, node.type, parsed.revision, parsed.body, eolOf(revRaw)));
     }
   }
-  return cleared;
+
+  // Planned edges become edges in a draft revision of their change (opened when the node has none).
+  for (const p of planned) {
+    const g = loadGraph();
+    const node = g.nodes.find((n) => n.id === p.id);
+    if (!node || !node.shipped_at) continue;
+    if ((node[p.type] ?? []).includes(p.target)) continue;
+    const rev = revisionFor(node, p.change);
+    if (rev) {
+      const d = rev.edges[p.type] ?? { add: [], remove: [] };
+      if (!d.add.includes(p.target)) writeRevisionDelta(node, p.change, p.type, { add: [...d.add, p.target], remove: d.remove });
+    } else {
+      openRevision(node, p.change, { edgeAdds: [{ type: p.type, target: p.target }] });
+    }
+    report.plannedEdgesConverted.push(`${p.id} -${p.type}-> ${p.target} (${p.change})`);
+  }
+
+  // Config: blocks this release does not know are dropped.
+  const configFile = path.join(root, MINDPLAN_DIR, "config.json");
+  if (fs.existsSync(configFile)) {
+    const before = fs.readFileSync(configFile, "utf-8");
+    writeProjectConfig(loadProjectConfig(root), { force: true });
+    report.configCleaned = fs.readFileSync(configFile, "utf-8") !== before;
+  }
+
+  // Rule checks that are not command checks.
+  const ruleSources: [string, string][] = [["project", loadProjectBrief().rules]];
+  for (const n of loadGraph().nodes) if (n.rules) ruleSources.push([n.id, n.rules]);
+  for (const [source, text] of ruleSources) {
+    for (const p of parseRuleChecks(text).problems) {
+      report.leftovers.push(`${source}: rule "${p.rule}" has a check this release does not run (${p.problem}); rewrite it as a command check or remove it.`);
+    }
+  }
+  return report;
 }
 
-/**
- * The level a graph reaches after runMigrations. Raise it by one in the release that adds a
- * migration to runMigrations; a release that adds none leaves it, so projects need no upgrade.
- */
-export const MIGRATION_LEVEL = 4;
+function folderOf(type: string): string {
+  return { Capability: "capabilities", Foundation: "foundations", Interaction: "interactions", Interface: "interfaces", Bug: "bugs" }[type]!;
+}
 
-export type MigrationReport = {
-  capabilitiesMoved: string[];
-  territoryFilenames: LegacyTerritoryRename[];
-  config: { migrated: boolean; sources: string[]; seeded_implements: number; seeded_roles: number };
-  atomicOpsDropped: string[];
-  mirrorTwinsRemoved: string[];
-  mirrorTwinSkips: MirrorRemovalSkip[];
-  revisionsBackfilled: string[];
-  splitsFound: Record<string, string[]>;
-  agentFilesRemoved: string[];
-  staleChangeLabelsCleared: ClearedChangeLabel[];
-  /** Level 4: legacy `<id>.next.mdx` files moved to `revisions/<change>/`. */
-  revisionsMoved: RevisionMoved[];
-  /** Level 4: live `## Decisions` sections split into `decisions/<id>.md` files. */
-  decisionsSplit: DecisionsSplit[];
-  /** Level 4: true when this run added `map.md` to mindplan/.gitignore or untracked it. */
-  mapIgnored: boolean;
-};
+/** Adds `map.md` to `mindplan/.gitignore` (created when missing). Returns whether it wrote. */
+export function ignoreMapLine(): boolean {
+  const file = path.join(mindplanRoot(), ".gitignore");
+  const before = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "";
+  if (/^\/?map\.md\s*$/m.test(before)) return false;
+  writeFileRetry(file, `${before}${before && !before.endsWith("\n") ? "\n" : ""}map.md\n`);
+  return true;
+}
 
-/**
- * Runs every migration in order. Each is idempotent, so a graph already at MIGRATION_LEVEL is left
- * as it is, and a node a stale branch merged in an old format is brought up to date.
- * Throws LegacyTerritoryMigrationError when a rename fails after others were applied.
- */
-export function runMigrations(): MigrationReport {
-  const capabilitiesMoved = migrateJourneysToCapabilities();
-  const territoryFilenames = migrateLegacyTerritoryFilenames();
-  const config = migrateImplementationPackages();
-  const atomicOpsDropped = dropShippedAtomicOps();
-  const mirrorRemoval = removeLegacyMirrorTwins();
-  const backfill = backfillRevisions();
-  const agentFilesRemoved = removeRetiredAgentFiles();
-  const staleChangeLabelsCleared = clearStaleChangeLabels();
-  const revisionsMoved = moveNextToRevisions();
-  const decisionsSplit = splitDecisionSections();
-  const mapIgnored = ignoreDerivedMap();
-  drainRemovedLegacyFiles();
-  return {
-    capabilitiesMoved,
-    territoryFilenames,
-    config: {
-      migrated: config.migrated,
-      sources: config.config.sources,
-      seeded_implements: config.seeded_implements,
-      seeded_roles: config.seeded_roles,
-    },
-    atomicOpsDropped,
-    mirrorTwinsRemoved: mirrorRemoval.removed,
-    mirrorTwinSkips: mirrorRemoval.skipped,
-    revisionsBackfilled: backfill.revisionsBackfilled,
-    splitsFound: backfill.splitsFound,
-    agentFilesRemoved,
-    staleChangeLabelsCleared,
-    revisionsMoved,
-    decisionsSplit,
-    mapIgnored,
-  };
+/** Writes the default config when the project has none. */
+export function writeDefaultConfig(): void {
+  writeProjectConfig({ sources: ["src/**"], exclude: [] });
 }

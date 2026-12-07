@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: doctor is a CLI command only (the MCP tool is gone) and no longer reports a search index cache.
+- Date: 2026-12-07

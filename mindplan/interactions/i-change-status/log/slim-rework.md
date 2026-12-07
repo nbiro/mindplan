@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: No in-review state, churn, splits or planned edges; discard of a revision or whole change joins update_node_status, and force-unship is a CLI command only.
+- Date: 2026-12-07

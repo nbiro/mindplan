@@ -1,6 +1,5 @@
 /**
- * Record a decision — owned by i-record-decision: record_decision with supersession and
- * keep_whole.
+ * Record a decision — owned by i-record-decision: record_decision with supersession (SPEC §3.8).
  */
 
 import {
@@ -21,7 +20,6 @@ import { revisionDecisionsDir } from "../../foundations/f-territory-store/revisi
 import { resolveRevisionChange, revisionFor } from "../../foundations/f-revision-model/index.js";
 import { repoRelative } from "../../foundations/f-source-index/root-scope.js";
 import { blocked, findNode } from "../../foundations/f-compiler-rules/rules.js";
-import { inheritanceSources } from "../../foundations/f-graph-search/rules.js";
 import {
   decisionIds,
   findDecision,
@@ -50,7 +48,6 @@ function pickRevision(node: MindPlanNode, change: string | undefined): string | 
  * resets readiness and does not rewrite the map.
  */
 export function recordDecision(args: {
-  verbose?: boolean;
   node_id: string;
   decision: string;
   alternatives: string[];
@@ -59,7 +56,6 @@ export function recordDecision(args: {
   supersedes?: string;
   change?: string;
   id?: string;
-  keep_whole?: boolean;
   nodes?: string[];
 }): Record<string, unknown> {
   gateWrite(null, [args.node_id], "record_decision");
@@ -126,14 +122,11 @@ export function recordDecision(args: {
         `"${args.supersedes}" is already superseded by "${by}". Supersede "${by}" instead if it no longer holds.`
       );
     }
-    // Reach: the node itself and the nodes it inherits decisions from (its Capabilities and Foundations).
-    const reach = inheritanceSources(graph, node.id)
-      .filter((s) => s.via !== "affects")
-      .map((s) => s.node.id);
-    if (!reach.includes(target.node.id)) {
+    // A decision supersedes one on the same node, or on a node it lists in `nodes`.
+    if (target.node.id !== node.id && !nodes.includes(target.node.id)) {
       throw blocked(
-        `"${args.supersedes}" is held by "${target.node.id}", which "${node.id}" does not inherit decisions from. ` +
-          `A decision may supersede only one on the same node, its Capabilities, or its Foundations.`
+        `"${args.supersedes}" is held by "${target.node.id}". A decision supersedes one on the same node; ` +
+          `to replace "${target.node.id}"'s, record it there or list "${target.node.id}" in nodes.`
       );
     }
     superseded = { id: args.supersedes, node_id: target.node.id };
@@ -148,7 +141,6 @@ export function recordDecision(args: {
     ...(superseded ? { supersedes: superseded.id } : {}),
     ...(change ? { change } : {}),
     date: new Date().toISOString().slice(0, 10),
-    ...(args.keep_whole ? { keep_whole: true } : {}),
     ...(nodes.length ? { nodes } : {}),
   };
   // The record carries its change id; the node's change label is left alone. A label groups live
@@ -163,11 +155,12 @@ export function recordDecision(args: {
   );
   return {
     node_id: node.id,
+    id: (entry ?? record).id,
     slot,
     revision,
     decision: entry ?? record,
     ...(superseded ? { supersedes: superseded } : {}),
     changed_files: changedFiles([rel]),
-    ...mutationTail(after, node.id, args.verbose),
+    ...mutationTail(after, node.id),
   };
 }

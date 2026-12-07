@@ -1,12 +1,14 @@
 /**
- * Change a node's status — owned by i-change-status: update_node_status (single, ordered, scoped,
- * dry run, ship and promotion with revision counts and declared splits) and force_unship.
+ * Change status — owned by i-change-status: `update_node_status` (SPEC §9.4). One slot, a batch, or
+ * a scoped walk along `draft → ready → in-progress → ship` (Bugs: `open → triaged → fixing →
+ * resolved`), plus `discard` of one revision or a whole change. A ship writes the node's change log
+ * (SPEC §3.7) and resets sibling revisions live moved under (SPEC §4.5). `forceUnship` is the CLI's.
  */
 
-import { splitParts } from "../../foundations/f-compiler-rules/open-closed.js";
+import * as fs from "fs";
+import * as path from "path";
 import {
-  churnFieldsAfterShip,
-  decayChurn,
+  EDGE_TYPES,
   isNextPipelineState,
   isPipelineNodeType,
   type MindPlanGraph,
@@ -14,22 +16,18 @@ import {
   type ProductionState,
 } from "../../foundations/f-domain-model/types.js";
 import {
-  loadGraph,
-  loadProjectConfig,
-  projectRoot,
-  patchFrontmatter,
-  writeRevisionFields,
-  readMarkdown,
-  writeMarkdown,
-  clearAddedClaims,
-  writeChangeFrontmatter,
   clearAttributed,
-  stripLiveAtomicOps,
   freshLiveAtomicOps,
-  removeLegacyMirror,
+  loadGraph,
+  patchFrontmatter,
+  projectRoot,
+  readMarkdown,
+  removeNode,
+  stripLiveAtomicOps,
+  writeChangeFrontmatter,
+  writeMarkdown,
 } from "../../foundations/f-territory-store/store.js";
 import {
-  assertRevisionShipsOntoLive,
   discardRevision,
   shipRevision,
   syncNextView,
@@ -37,19 +35,12 @@ import {
   writeRevisionState,
   writtenFilesOf,
 } from "../../foundations/f-territory-store/revisions.js";
-import {
-  conflictLabel,
-  graphUnder,
-  openChanges,
-  pickRevision,
-  resolveRevisionChange,
-  revisionFor,
-  withRevision,
-} from "../../foundations/f-revision-model/index.js";
-import { hotspotSettings } from "../../foundations/f-source-index/config.js";
+import { writeLogEntry } from "../../foundations/f-territory-store/log.js";
+import { graphUnder, openChanges, pickRevision, resolveRevisionChange, revisionFor, withRevision } from "../../foundations/f-revision-model/index.js";
 import {
   blocked,
   changeMembers,
+  checkView,
   findNode,
   liveGraph,
   recomputeCapabilityStates,
@@ -62,11 +53,12 @@ import {
 import {
   assertCheckCleanForNode,
   assertCheckCleanForRevision,
+  assertStartable,
   preShipChange,
-  staleTextWarnings,
   type WalkClaims,
 } from "../../foundations/f-compiler-rules/integrity.js";
 import { assertDecisionForReview, createDecisionContext, type DecisionContext } from "../../foundations/f-compiler-rules/decisions.js";
+import { expandClaims } from "../../foundations/f-source-index/claims.js";
 import {
   changedFiles,
   gateWrite,
@@ -74,7 +66,6 @@ import {
   refreshPersistedMap,
   syncNodes,
   territoryPath,
-  withChangeCleanup,
 } from "../../foundations/f-plan-writes/writes.js";
 
 const STATUS_TIER: Record<string, number> = {
@@ -116,7 +107,7 @@ export const STATUS_SCOPES = ["all_open_updates", "node_and_dependents", "change
 export type StatusScope = (typeof STATUS_SCOPES)[number];
 
 /** Forward build pipeline a scoped call walks each node through. */
-const WALK_PIPELINE = ["draft", "ready", "in-progress", "in-review", "ship"] as const;
+const WALK_PIPELINE = ["draft", "ready", "in-progress", "ship"] as const;
 
 type StatusArgs = {
   node_id?: string;
@@ -130,12 +121,9 @@ type StatusArgs = {
   change?: string;
   /** With `scope: "change"`: walk only these members of the change; the others stay put. */
   nodes?: string[];
-  /** Let a scoped walk to `ship` move nodes that have not reached in-review. Reported in the result. */
-  skip_review?: boolean;
   /** Let a scoped walk move every node that passes its gates and leave the blocked ones in place. */
   skip_blocked?: boolean;
   dry_run?: boolean;
-  verbose?: boolean;
 };
 
 type StatusMode = "single" | "batch" | "scope";
@@ -151,11 +139,13 @@ function normalizeStatusArgs(args: StatusArgs): { mode: StatusMode; items: Statu
     if (!(STATUS_SCOPES as readonly string[]).includes(args.scope)) {
       throw blocked(`scope must be one of: ${STATUS_SCOPES.join(", ")}.`);
     }
-    if (!args.new_status || !(WALK_PIPELINE as readonly string[]).includes(args.new_status)) {
+    const discarding = args.new_status === "discard";
+    if (!args.new_status || (!(WALK_PIPELINE as readonly string[]).includes(args.new_status) && !discarding)) {
       throw blocked(
-        `scope walks nodes forward to a target: new_status must be one of ${WALK_PIPELINE.join(", ")}.`
+        `scope walks nodes forward to a target: new_status must be one of ${WALK_PIPELINE.join(", ")}, or "discard" with scope "change".`
       );
     }
+    if (discarding && args.scope !== "change") throw blocked('"discard" as a scope works with scope "change" only.');
     if (args.scope === "node_and_dependents" && !args.node_id) {
       throw blocked('scope "node_and_dependents" requires node_id (the node whose open dependents walk with it).');
     }
@@ -185,9 +175,6 @@ function normalizeStatusArgs(args: StatusArgs): { mode: StatusMode; items: Statu
   }
   if (args.change !== undefined && hasList) {
     throw blocked('change picks the revision of a single node (node_id + new_status) or the change of scope "change"; not a revisions list.');
-  }
-  if (args.skip_review === true) {
-    throw blocked("skip_review only applies to a scoped walk to ship.");
   }
   if (args.skip_blocked === true) {
     throw blocked("skip_blocked only applies to a scoped walk (scope + new_status).");
@@ -259,8 +246,8 @@ function activeState(node: MindPlanNode, change?: string): string {
 }
 
 /**
- * A shipped node with an open next, or a pre-ship node that is being built (in-progress or
- * in-review). A draft or ready node is a plan for later work, not an update: `all_open_updates`
+ * A shipped node with an open revision, or a node that is being built before first ship
+ * (in-progress). A draft or ready node is a plan for later work, not an update: `all_open_updates`
  * never walks it. `node_and_dependents` names its seed on purpose, so with `includePlanned`
  * the seed's dependents may be walked from draft or ready too.
  */
@@ -268,7 +255,7 @@ function isOpenUpdate(node: MindPlanNode, includePlanned = false): boolean {
   if (!isPipelineNodeType(node.type)) return false;
   if (node.next || openChanges(node).length > 0) return true;
   if (node.shipped_at) return false;
-  if (node.state === "in-progress" || node.state === "in-review") return true;
+  if (node.state === "in-progress") return true;
   return includePlanned && (node.state === "draft" || node.state === "ready");
 }
 
@@ -472,27 +459,6 @@ function promoteInMemory(
   node.title = next.title;
   node.description = next.description;
   node.state = state;
-  // The revision count, rate, and split, as shipRevision writes them.
-  const parts = splitParts(graph, view);
-  node.revisions = (node.revisions ?? 1) + 1;
-  const rates = parts.length
-    ? { churn: 0, churn_behavior: 0, churn_wiring: 0 }
-    : churnFieldsAfterShip(
-        node,
-        node.shipped_at,
-        shippedAt,
-        hotspotSettings(loadProjectConfig()).half_life_days,
-        revisionFor(node, change)?.reason
-      );
-  node.churn = rates.churn;
-  for (const key of ["churn_behavior", "churn_wiring"] as const) {
-    if (rates[key] > 0) node[key] = rates[key];
-    else delete node[key];
-  }
-  if (parts.length) {
-    node.split_at = node.revisions;
-    node.split_into = [...new Set([...(node.split_into ?? []), ...parts])];
-  }
   node.shipped_at = shippedAt;
   node.updated_at = shippedAt;
   for (const key of ["belongs_to", "depends_on", "exposes", "leads_to", "mounts", "implements"] as const) {
@@ -529,8 +495,9 @@ function simulateWalk(
   const root = projectRoot();
   const now = new Date().toISOString();
   const warnings = new Set<string>();
+  const moving = plan.map((r) => r.node_id);
   for (const row of plan) {
-    const stop = simulateRow(graph, root, row, now, decisionCtx, warnings, walk);
+    const stop = simulateRow(graph, root, row, now, decisionCtx, warnings, walk, moving);
     if (stop) {
       return { blocked: `Blocked: ${stop.reason} (at "${row.node_id}" -> ${stop.step})`, warnings: [...warnings] };
     }
@@ -538,11 +505,6 @@ function simulateWalk(
   return { blocked: null, warnings: [...warnings] };
 }
 
-/**
- * One node's steps applied to `graph` in memory; the first Blocked step and its reason, or null.
- * A revision row is judged on `revisionGraph(graph, change)` (live plus that change's revisions);
- * `walk` as in `simulateWalk`.
- */
 function simulateRow(
   graph: MindPlanGraph,
   root: string,
@@ -550,44 +512,54 @@ function simulateRow(
   now: string,
   decisionCtx: DecisionContext,
   warnings: Set<string>,
-  walk?: WalkClaims
+  walk?: WalkClaims,
+  moving: string[] = [row.node_id]
 ): { step: string; reason: string } | null {
   const node = findNode(graph, row.node_id);
   for (const step of row.steps) {
     try {
       if (row.change) {
         const resolved = resolveRevisionStatusChange(graph, node, row.change, step);
-        if (step === "in-review" || step === "ship") {
-          assertCheckCleanForRevision(graph, root, node, row.change, step, walk);
-          if (step === "in-review") assertDecisionForReview(graph, root, node, decisionCtx, row.change);
-          for (const w of staleTextWarnings(graph, root, node, undefined, undefined, row.change).warnings) warnings.add(w);
+        if (step === "ship") {
+          assertCheckCleanForRevision(checkView(graph, moving), root, node, row.change, step, walk);
+          assertDecisionForReview(graph, root, node, decisionCtx, row.change);
+          const untested = untestedWarning(withRevision(node, row.change));
+          if (untested) warnings.add(untested);
         }
         if (resolved.promote_next) {
-          // The rebase the ship runs when live moved in place since the revision opened.
-          assertRevisionShipsOntoLive(node, row.change);
           promoteInMemory(graph, node, row.change, resolved.state, now);
         } else {
           const rev = revisionFor(node, row.change)!;
           rev.state = resolved.state as typeof rev.state;
+          if (resolved.state === "ready") rev.live_changed = [];
           if (node.next?.change === row.change) node.next.state = rev.state;
+          if (step === "in-progress") assertStartable(checkView(graphUnder(graph, row.change), moving), root, node.id);
         }
         continue;
       }
       const live = liveMoveGraph(graph, node);
       const resolved = resolveStatusChange(live, findNode(live, row.node_id), step);
-      if (step === "in-review" || step === "ship") {
-        assertCheckCleanForNode(graph, root, node, step, undefined, walk);
-        if (step === "in-review") assertDecisionForReview(graph, root, node, decisionCtx);
-        for (const w of staleTextWarnings(graph, root, node).warnings) warnings.add(w);
+      if (step === "ship") {
+        assertCheckCleanForNode(checkView(graph, moving), root, node, step, undefined, walk);
+        assertDecisionForReview(graph, root, node, decisionCtx);
+        const untested = untestedWarning(node);
+        if (untested) warnings.add(untested);
       }
       node.state = resolved.state;
       if (resolved.ship) node.shipped_at = now;
+      if (step === "in-progress") assertStartable(checkView(graph, moving), root, node.id);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return { step, reason: message.replace(/^Blocked:\s*/, "") };
     }
   }
   return null;
+}
+
+/** A nudge in a ship reply: the node ships with no linked tests (SPEC §3.6). */
+function untestedWarning(node: MindPlanNode): string | null {
+  if (!isPipelineNodeType(node.type) || (node.tests?.length ?? 0) > 0) return null;
+  return `tests: "${node.id}" ships with no linked tests; link the files that verify it with set_implementation_files({ node_id: "${node.id}", tests_add: [...] }).`;
 }
 
 type BlockedMember = { node_id: string; step: string; reason: string };
@@ -616,23 +588,14 @@ function trialRow(
   return stop;
 }
 
-/**
- * `skip_blocked`: each node's whole walk is validated on a copy of the graph that already holds
- * the nodes validated before it. A node blocked at any step keeps its state (no partial steps), so
- * a later node that cannot move without it is blocked by the gates in turn. The ship gate reads
- * the claims the walked nodes hold after the walk (`walkClaims`). It may count only nodes that do
- * ship: a pass that leaves one of them behind runs again without it, until every node it counts
- * walks (the set only shrinks, so this ends).
- */
 function simulateSkippingBlocked(
   start: MindPlanGraph,
   plan: WalkPlan[],
-  reviewSkippers: Set<string>,
   decisionCtx: DecisionContext
 ): { walkable: WalkPlan[]; blocked: BlockedMember[]; warnings: string[]; walk: WalkClaims } {
-  const walk = walkClaims(start, plan.filter((row) => !reviewSkippers.has(row.node_id)));
+  const walk = walkClaims(start, plan);
   for (;;) {
-    const pass = skippingPass(start, plan, reviewSkippers, decisionCtx, walk);
+    const pass = skippingPass(start, plan, decisionCtx, walk);
     const walked = new Set(pass.walkable.map((row) => row.node_id));
     const left = [...walk.keys()].filter((id) => !walked.has(id));
     if (left.length === 0) return { ...pass, walk };
@@ -640,15 +603,12 @@ function simulateSkippingBlocked(
   }
 }
 
-/** One `simulateSkippingBlocked` pass, the ship gate reading `walk`. */
 function skippingPass(
   start: MindPlanGraph,
   plan: WalkPlan[],
-  reviewSkippers: Set<string>,
   decisionCtx: DecisionContext,
   walk: WalkClaims
 ): { walkable: WalkPlan[]; blocked: BlockedMember[]; warnings: string[] } {
-  // One working copy: a blocked row is put back (`trialRow`), so `start` stays as loaded.
   const graph = structuredClone(start);
   const root = projectRoot();
   const now = new Date().toISOString();
@@ -656,15 +616,6 @@ function skippingPass(
   const walkable: WalkPlan[] = [];
   const blockedRows: BlockedMember[] = [];
   for (const row of plan) {
-    if (reviewSkippers.has(row.node_id)) {
-      blockedRows.push({
-        node_id: row.node_id,
-        step: "ship",
-        reason:
-          "not in-review yet: walk it to in-review and review it, or pass skip_review: true to walk through in-review in this call.",
-      });
-      continue;
-    }
     const rowWarnings = new Set<string>();
     const stop = trialRow(graph, root, row, now, decisionCtx, rowWarnings, walk);
     if (stop) {
@@ -690,24 +641,7 @@ function describePlan(plan: WalkPlan[], graph: MindPlanGraph): string[] {
   return lines;
 }
 
-/** Nodes a walk would take to ship without stopping at in-review first. */
-function nodesSkippingReview(plan: WalkPlan[], graph: MindPlanGraph): string[] {
-  return plan
-    .filter(
-      (row) =>
-        row.steps[row.steps.length - 1] === "ship" &&
-        activeState(findNode(graph, row.node_id), row.change) !== "in-review"
-    )
-    .map((row) => row.node_id);
-}
 
-function skipReviewBlocked(ids: string[]): string {
-  return (
-    `Blocked: this walk would take ${ids.map((id) => `"${id}"`).join(", ")} to ship without a review stop ` +
-    `(not in-review yet). Walk to in-review first and review, or pass skip_review: true to walk through ` +
-    `in-progress and in-review in this call; skipped reviews are reported.`
-  );
-}
 
 const WARNING_CAP = 10;
 
@@ -738,17 +672,12 @@ function applyWalk(
   decisionCtx: DecisionContext,
   walk: WalkClaims
 ): Record<string, unknown> {
-  gateWrite(
-    graph,
-    plan.map((row) => row.node_id),
-    "update_node_status",
-    args.scope === "change" ? { change: args.change } : {}
-  );
+  gateWrite(graph, plan.map((row) => row.node_id), "update_node_status");
   const lines: string[] = [];
   const changed = new Set<string>();
   const warnings = new Set<string>(simWarnings);
   let last: Record<string, unknown> = {};
-  const rebased: Record<string, unknown>[] = [];
+  const reset: Record<string, unknown>[] = [];
   for (const row of plan) {
     let first: Record<string, unknown> | null = null;
     for (const step of row.steps) {
@@ -760,7 +689,7 @@ function applyWalk(
       }
       first = first ?? last;
       for (const f of (last.changed_files as string[] | undefined) ?? []) changed.add(f);
-      for (const r of (last.rebased as Record<string, unknown>[] | undefined) ?? []) rebased.push({ node_id: row.node_id, ...r });
+      for (const r of (last.reset as Record<string, unknown>[] | undefined) ?? []) reset.push({ node_id: row.node_id, ...r });
     }
     lines.push(statusLine({ ...last, previous_state: first!.previous_state }));
   }
@@ -770,13 +699,10 @@ function applyWalk(
     ...(args.scope === "change" ? { change: args.change } : {}),
     lines,
     changed_files: [...changed],
-    ...(rebased.length ? { rebased } : {}),
+    ...(reset.length ? { reset } : {}),
     ...(warnings.size ? { warnings: capWarnings(warnings) } : {}),
-    ...(args.verbose === true
-      ? {
-          capabilities_recomputed: last.capabilities_recomputed ?? [],
-          stability_recomputed: last.stability_recomputed ?? [],
-        }
+    ...(Array.isArray(last.capabilities_recomputed) && last.capabilities_recomputed.length
+      ? { capabilities_recomputed: last.capabilities_recomputed }
       : {}),
   };
 }
@@ -787,10 +713,7 @@ function applyWalk(
  */
 function recomputeAndSync(graph: MindPlanGraph): {
   synced: string[];
-  recomputed: {
-    stability_recomputed: { id: string; state: string }[];
-    capabilities_recomputed: { id: string; state: string }[];
-  };
+  recomputed: { capabilities_recomputed?: { id: string; state: string }[] };
 } {
   const changedStability = recomputeStability(graph);
   const changedCapabilities = recomputeCapabilityStates(graph);
@@ -798,27 +721,19 @@ function recomputeAndSync(graph: MindPlanGraph): {
   refreshPersistedMap();
   return {
     synced,
-    recomputed: {
-      stability_recomputed: changedStability.map((n) => ({ id: n.id, state: n.state })),
-      capabilities_recomputed: changedCapabilities.map((j) => ({ id: j.id, state: j.state })),
-    },
+    recomputed: changedCapabilities.length
+      ? { capabilities_recomputed: changedCapabilities.map((j) => ({ id: j.id, state: j.state })) }
+      : {},
   };
 }
 
-/** A scoped walk with `skip_blocked`: walks every node that passes and lists the ones left behind. */
 function walkSkippingBlocked(
   args: StatusArgs,
   graph: MindPlanGraph,
   plan: WalkPlan[],
-  skipping: string[],
   decisionCtx: DecisionContext
 ): Record<string, unknown> {
-  const reviewSkippers = new Set(args.skip_review === true ? [] : skipping);
-  // The rows are tried on a copy, so `graph` stays as loaded for describePlan and the writes.
-  const sim = simulateSkippingBlocked(graph, plan, reviewSkippers, decisionCtx);
-  const walkedIds = new Set(sim.walkable.map((row) => row.node_id));
-  const skippedReview = skipping.filter((id) => walkedIds.has(id));
-  const skipped = args.skip_review === true && skippedReview.length > 0 ? { skipped_review: skippedReview } : {};
+  const sim = simulateSkippingBlocked(graph, plan, decisionCtx);
   if (args.dry_run) {
     return {
       dry_run: true,
@@ -826,7 +741,6 @@ function walkSkippingBlocked(
       ...(args.scope === "change" ? { change: args.change } : {}),
       plan: describePlan(sim.walkable, graph),
       blocked: sim.blocked,
-      ...skipped,
       ...(sim.warnings.length ? { warnings: capWarnings(sim.warnings) } : {}),
     };
   }
@@ -837,18 +751,16 @@ function walkSkippingBlocked(
   return {
     ...applyWalk(args, graph, sim.walkable, sim.warnings, decisionCtx, sim.walk),
     ...(sim.blocked.length ? { blocked: sim.blocked } : {}),
-    ...skipped,
   };
 }
 
 export function updateNodeStatus(args: StatusArgs): Record<string, unknown> {
-  // A ship, promotion, or retirement ends a revision's membership; a dry run writes nothing.
-  return args.dry_run ? applyStatusUpdate(args) : withChangeCleanup(() => applyStatusUpdate(args));
+  if (args.new_status === "discard") return discard(args);
+  return applyStatusUpdate(args);
 }
 
 function applyStatusUpdate(args: StatusArgs): Record<string, unknown> {
   const normalized = normalizeStatusArgs(args);
-  const verbose = args.verbose === true;
 
   if (normalized.mode === "scope") {
     const graph = loadGraph();
@@ -866,43 +778,31 @@ function applyStatusUpdate(args: StatusArgs): Record<string, unknown> {
           ...(plan.length === 0 ? { note: noNodeMovedNote(needsChangeWalk, args.new_status!) } : {}),
         }
       : {};
-    const skipping = nodesSkippingReview(plan, graph);
     // One decision context (config + git probe) serves the validation and every step.
     const decisionCtx = createDecisionContext(projectRoot());
     if (args.skip_blocked === true) {
-      return { ...walkSkippingBlocked(args, graph, plan, skipping, decisionCtx), ...leftInPlace };
+      return { ...walkSkippingBlocked(args, graph, plan, decisionCtx), ...leftInPlace };
     }
-    const reviewBlock =
-      skipping.length > 0 && args.skip_review !== true ? skipReviewBlocked(skipping) : null;
     // The ship gate judges the nodes this walk ships by their claims after it: only the end state is written.
     const walk = walkClaims(graph, plan);
     const sim = simulateWalk(plan, decisionCtx, walk);
-    const skipped = args.skip_review === true && skipping.length > 0 ? { skipped_review: skipping } : {};
     if (args.dry_run) {
       return {
         dry_run: true,
         scope: args.scope,
         ...(args.scope === "change" ? { change: args.change } : {}),
         plan: describePlan(plan, graph),
-        blocked: reviewBlock ?? sim.blocked,
-        ...skipped,
+        blocked: sim.blocked,
         ...leftInPlace,
         ...(sim.warnings.length ? { warnings: capWarnings(sim.warnings) } : {}),
       };
-    }
-    if (reviewBlock) {
-      throw new Error(`${reviewBlock} Nothing was written.`);
     }
     if (sim.blocked) {
       throw new Error(
         `${sim.blocked}. Nothing was written: the whole walk is validated before the first transition.`
       );
     }
-    return {
-      ...applyWalk(args, graph, plan, sim.warnings, decisionCtx, walk),
-      ...skipped,
-      ...leftInPlace,
-    };
+    return { ...applyWalk(args, graph, plan, sim.warnings, decisionCtx, walk), ...leftInPlace };
   }
 
   if (normalized.mode === "single") {
@@ -926,7 +826,7 @@ function applyStatusUpdate(args: StatusArgs): Record<string, unknown> {
     }
     try {
       gateWrite(null, [item.node_id], "update_node_status");
-      return applyOneStatus({ ...item, verbose: args.verbose });
+      return applyOneStatus({ ...item });
     } catch (err) {
       throw withWroteLine(withHintsError(err, [item]));
     }
@@ -998,12 +898,8 @@ function applyStatusUpdate(args: StatusArgs): Record<string, unknown> {
     lines: applied.map(statusLine),
     changed_files: [...changed],
     ...(warnings.size ? { warnings: capWarnings(warnings) } : {}),
-    ...(verbose
-      ? {
-          applied,
-          capabilities_recomputed: last.capabilities_recomputed ?? [],
-          stability_recomputed: last.stability_recomputed ?? [],
-        }
+    ...(Array.isArray(last.capabilities_recomputed) && last.capabilities_recomputed.length
+      ? { capabilities_recomputed: last.capabilities_recomputed }
       : {}),
   };
 }
@@ -1084,7 +980,7 @@ function dryRunBatch(ordered: StatusRevision[]): Record<string, unknown> {
 }
 
 /** Targets a scoped change walk takes; a Blocked move to one of them gets the change hint. */
-const HINT_TARGETS = new Set(["ready", "in-progress", "in-review", "ship"]);
+const HINT_TARGETS = new Set(["ready", "in-progress", "ship"]);
 
 /** The graph the change hints read, loaded once per reply; null when it does not load. */
 function loadHintGraph(): MindPlanGraph | null {
@@ -1117,11 +1013,8 @@ function changeHint(item: StatusRevision, graph: MindPlanGraph | null): string |
     change = revision;
   }
   if (!change) return null;
-  const skipReview = item.new_status === "ship" && activeState(node, revision) !== "in-review";
-  return (
-    `${HINT_PREFIX} update_node_status({ scope: "change", change: "${change}", ` +
-    `new_status: "${item.new_status}"${skipReview ? ", skip_review: true" : ""} })`
-  );
+  void revision;
+  return `${HINT_PREFIX} update_node_status({ scope: "change", change: "${change}", new_status: "${item.new_status}" })`;
 }
 
 /** A Blocked message ending with the change hint of each item that belongs to a change. */
@@ -1152,7 +1045,6 @@ function withWroteLine(err: unknown, earlier: Iterable<string> = []): unknown {
 }
 
 function applyOneStatus(args: {
-  verbose?: boolean;
   node_id: string;
   new_status: string;
   /** Which open revision moves (optional when the node has at most one). */
@@ -1172,15 +1064,20 @@ function applyOneStatus(args: {
   // except that a pre-ship member of a change sees that change's revisions (`liveMoveGraph`).
   const live = liveMoveGraph(graph, node);
   const resolved = resolveStatusChange(live, findNode(live, node_id), new_status);
-  // Moves to in-review and ship run the check's import and ownership rules on this node's files.
-  let warnings: string[] = [];
-  if (new_status === "in-review" || new_status === "ship") {
-    assertCheckCleanForNode(graph, projectRoot(), node, new_status, undefined, args.walk);
-    // A decision-worthy revision needs its decision recorded before review.
-    if (new_status === "in-review") {
-      assertDecisionForReview(graph, projectRoot(), node, args.decisionCtx);
-    }
-    warnings = staleTextWarnings(graph, projectRoot(), node).warnings;
+  // Ship runs the check's import, ownership, and test-presence rules on this node's files, and the
+  // decision gate; a start may not claim another owner's file (SPEC §5.2).
+  const warnings: string[] = [];
+  if (new_status === "ship") {
+    assertCheckCleanForNode(checkView(graph, [node_id]), projectRoot(), node, new_status, undefined, args.walk);
+    assertDecisionForReview(graph, projectRoot(), node, args.decisionCtx);
+    const untested = untestedWarning(node);
+    if (untested) warnings.push(untested);
+  }
+  if (new_status === "in-progress") {
+    const view = checkView(structuredClone(liveMoveGraph(graph, node)), [node_id]);
+    const moved = view.nodes.find((n) => n.id === node_id);
+    if (moved) moved.state = "in-progress";
+    assertStartable(view, projectRoot(), node_id);
   }
 
   const previous = node.state;
@@ -1193,18 +1090,10 @@ function applyOneStatus(args: {
       change: node.change ? "" : undefined,
       change_ref: node.change_ref ? "" : undefined,
     });
-    // A reship after force_unship carries the rate force_unship stored as of `churn_at`.
-    const rateAt = node.churn_at;
     node.shipped_at = now;
     node.state = resolved.state;
     node.updated_at = now;
     patchFrontmatter(node);
-    // A reship records no reason: it counts like any ship, and the per-reason parts only decay.
-    writeRevisionFields(node, {
-      revisions: (node.revisions ?? 0) + 1,
-      ...churnFieldsAfterShip(node, rateAt, now, hotspotSettings(loadProjectConfig()).half_life_days, undefined),
-      churn_at: null,
-    });
     // The shipped node shows its current state; its Atomic Ops ledger stays in git.
     stripLiveAtomicOps(node);
     // Once shipped, an attributed file is simply part of its owner's folder.
@@ -1217,8 +1106,6 @@ function applyOneStatus(args: {
     if (retiring && isPipelineNodeType(node.type)) {
       // A retired node keeps no open revision: every revision folder goes with it.
       for (const c of openChanges(node)) removed.push(...discardRevision(node, c).changed_files);
-      // A leftover mirror twin from a release before 0.8.0 goes too.
-      removed.push(...removeLegacyMirror(node));
     }
   }
 
@@ -1230,59 +1117,65 @@ function applyOneStatus(args: {
     node_id,
     previous_state: previous,
     new_state: node.state,
-    next_state: null,
     shipped_at: node.shipped_at,
     promoted_next: false,
     ...(warnings.length ? { warnings: capWarnings(warnings) } : {}),
     ...recomputed,
     changed_files: changedFiles(files),
-    ...mutationTail(loadGraph(), node_id, args.verbose),
+    ...mutationTail(loadGraph(), node_id),
   };
 }
 
-/**
- * A build-pipeline move of the revision of `change`: judged on `revisionGraph(graph, change)` (live
- * plus that change's revisions), written with writeRevisionState, or shipped with shipRevision
- * (siblings rebased; `rebased` lists each with the conflicts it holds).
- */
 function applyRevisionStatus(
-  args: { verbose?: boolean; node_id: string; new_status: string; change: string; decisionCtx?: DecisionContext; walk?: WalkClaims },
+  args: { node_id: string; new_status: string; change: string; decisionCtx?: DecisionContext; walk?: WalkClaims },
   graph: MindPlanGraph,
   node: MindPlanNode
 ): Record<string, unknown> {
   const { node_id, new_status, change } = args;
   const root = projectRoot();
   const resolved = resolveRevisionStatusChange(graph, node, change, new_status);
-  let warnings: string[] = [];
-  if (new_status === "in-review" || new_status === "ship") {
-    assertCheckCleanForRevision(graph, root, node, change, new_status, args.walk);
-    if (new_status === "in-review") assertDecisionForReview(graph, root, node, args.decisionCtx, change);
-    warnings = staleTextWarnings(graph, root, node, undefined, undefined, change).warnings;
+  const warnings: string[] = [];
+  if (new_status === "ship") {
+    assertCheckCleanForRevision(checkView(graph, [node_id]), root, node, change, new_status, args.walk);
+    assertDecisionForReview(graph, root, node, args.decisionCtx, change);
+    const untested = untestedWarning(withRevision(node, change));
+    if (untested) warnings.push(untested);
+  }
+  if (new_status === "in-progress") {
+    const view = checkView(structuredClone(graphUnder(graph, change)), [node_id]);
+    const moved = view.nodes.find((n) => n.id === node_id);
+    const rev = moved && revisionFor(moved, change);
+    if (rev) rev.state = "in-progress";
+    assertStartable(checkView(view), root, node_id);
   }
 
   const previous = revisionFor(node, change)!.state;
   const now = new Date().toISOString();
   let files: string[];
-  let rebased: { change: string; conflicts: string[]; readiness_reset?: { from: string; to: string } }[] = [];
+  let reset: { change: string; live_changed: string[] }[] = [];
   let promoted = false;
   if (resolved.promote_next) {
-    const shipped = shipRevision(graph, node, change, { now, newState: resolved.state as ProductionState });
+    const shipped = shipRevision(node, change, { now, newState: resolved.state as ProductionState });
     files = shipped.changed_files;
-    rebased = shipped.rebased.map((r) => ({
-      change: r.change,
-      conflicts: r.conflicts.map(conflictLabel),
-      ...(r.readiness_reset ? { readiness_reset: r.readiness_reset } : {}),
-    }));
+    reset = shipped.reset;
+    // The node's change log (SPEC §3.7): revised with the why, or linked with the edges.
+    const r = shipped.revision;
+    const edgeSummary = Object.entries(r.edges)
+      .flatMap(([type, d]) => [...(d?.add ?? []).map((t) => `+${type} ${t}`), ...(d?.remove ?? []).map((t) => `-${type} ${t}`)])
+      .join(", ");
+    const why = shipped.onlyEdges
+      ? [edgeSummary || "edges unchanged", r.why].filter(Boolean).join("; ")
+      : r.why ?? "(no reason recorded)";
+    files.push(...writeLogEntry(node, { change, kind: shipped.onlyEdges ? "linked" : "revised", why }));
     promoted = true;
     rebuildOutgoingEdges(graph, node);
   } else if (isNextPipelineState(resolved.state)) {
     files = writeRevisionState(node, change, resolved.state).changed_files;
   } else {
-    throw blocked(`"${resolved.state}" is not a revision state; a revision moves draft -> ready -> in-progress -> in-review -> ship.`);
+    throw blocked(`"${resolved.state}" is not a revision state; a revision moves draft -> ready -> in-progress -> ship.`);
   }
 
   const { synced, recomputed } = recomputeAndSync(graph);
-
   const revisionState = revisionFor(node, change)?.state;
   return {
     node_id,
@@ -1292,84 +1185,43 @@ function applyRevisionStatus(
     ...(revisionState ? { revision_state: revisionState } : {}),
     shipped_at: node.shipped_at,
     promoted_next: promoted,
-    ...(rebased.length ? { rebased } : {}),
+    ...(reset.length ? { reset } : {}),
     ...(warnings.length ? { warnings: capWarnings(warnings) } : {}),
     ...recomputed,
     changed_files: changedFiles([...files, ...synced]),
-    ...mutationTail(loadGraph(), node_id, args.verbose),
+    ...mutationTail(loadGraph(), node_id),
   };
 }
 
+/** CLI `force-unship` (SPEC §10): recovery from a mistaken ship, confirmed by a person. */
 export function forceUnship(args: {
-  verbose?: boolean;
   node_id: string;
   confirm: string;
-  new_status?: "draft" | "ready" | "in-progress" | "in-review";
+  new_status?: "draft" | "ready" | "in-progress";
 }): Record<string, unknown> {
   const { node_id, confirm, new_status } = args;
   const graph = loadGraph();
   const node = findNode(graph, node_id);
-  gateWrite(graph, [node_id], "force_unship");
   const open = openChanges(node);
   if (open.length > 0) {
-    throw blocked(
-      `"${node_id}" has open revisions (${open.map((c) => `"${c}"`).join(", ")}); ship or discard_next each before force_unship.`
-    );
+    throw blocked(`"${node_id}" has open revisions (${open.map((c) => `"${c}"`).join(", ")}); ship or discard each first.`);
   }
   const target = new_status ?? "ready";
   const previous = node.state;
-
-  // Ship dropped the ledger; the unshipped node needs one again, and the target's shape rules
-  // must see it. An unship that fails before the live file is unshipped puts that file back as it
-  // was, so a still-shipped node never keeps ops it did not ship with.
   const liveBefore = readMarkdown(node, "current");
   const freshOps = freshLiveAtomicOps(node);
   const now = new Date().toISOString();
-  let wroteRate = false;
-  const rateBefore = {
-    revisions: node.revisions,
-    churn: node.churn,
-    churn_behavior: node.churn_behavior,
-    churn_wiring: node.churn_wiring,
-    churn_at: node.churn_at,
-  };
   try {
     resolveForceUnship(graph, node, target, confirm);
-
-    // The in-place claim marker belongs to shipped nodes only.
-    if (node.added_claims?.length) clearAddedClaims(node);
-    // The node keeps its count (at least the ship being undone); shipped_at, the rate's reference
-    // time, goes away, so the rate is kept as of now, with now.
-    if (node.shipped_at) {
-      const halfLife = hotspotSettings(loadProjectConfig()).half_life_days;
-      const at = node.shipped_at;
-      const decay = (v: number | undefined) =>
-        v !== undefined ? Math.round(decayChurn(v, at, now, halfLife) * 1000) / 1000 : undefined;
-      const decayed = decay(node.churn);
-      wroteRate = writeRevisionFields(node, {
-        revisions: node.revisions ?? 1,
-        ...(decayed !== undefined ? { churn: decayed, churn_at: now } : {}),
-        ...(node.churn_behavior !== undefined ? { churn_behavior: decay(node.churn_behavior) } : {}),
-        ...(node.churn_wiring !== undefined ? { churn_wiring: decay(node.churn_wiring) } : {}),
-      });
-    }
-
     delete node.shipped_at;
     node.state = target;
     node.updated_at = now;
     patchFrontmatter(node, "current", { clearShippedAt: true });
   } catch (err) {
-    if (freshOps || wroteRate) writeMarkdown(node, liveBefore, "current");
-    Object.assign(node, rateBefore);
+    if (freshOps) writeMarkdown(node, liveBefore, "current");
     throw err;
   }
-  // A leftover mirror twin from a release before 0.8.0 is not kept on an unshipped node.
-  const removedMirror = removeLegacyMirror(node);
-
   const { synced, recomputed } = recomputeAndSync(graph);
-
-  const files = [territoryPath(node), ...removedMirror, ...synced];
-
   return {
     node_id,
     previous_state: previous,
@@ -1377,7 +1229,81 @@ export function forceUnship(args: {
     shipped_at: null,
     force_unship: true,
     ...recomputed,
+    changed_files: changedFiles([territoryPath(node), ...synced]),
+  };
+}
+
+/** An edge from a node that stays to a node a discard removes. */
+type Pointer = { source: string; type: string; target: string; where: string };
+
+function pointersInto(graph: MindPlanGraph, going: Set<string>, change: string): Pointer[] {
+  const out: Pointer[] = [];
+  for (const n of graph.nodes) {
+    if (going.has(n.id)) continue;
+    const live = n as unknown as Record<string, string[] | undefined>;
+    for (const type of EDGE_TYPES) {
+      for (const target of live[type] ?? []) if (going.has(target)) out.push({ source: n.id, type, target, where: "live" });
+    }
+    for (const rev of n.open_revisions ?? []) {
+      if (rev.change === change) continue;
+      for (const [type, delta] of Object.entries(rev.edges)) {
+        for (const target of delta?.add ?? []) {
+          if (going.has(target)) out.push({ source: n.id, type, target, where: `revision "${rev.change}"` });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * `discard` (SPEC §4.5 Discard): one revision (`node_id` + `change`), or with `scope: "change"` a
+ * whole change: its open revisions and its never-shipped nodes with their decisions. Blocked,
+ * writing nothing, while a node that stays points at one that goes.
+ */
+function discard(args: StatusArgs): Record<string, unknown> {
+  const graph = loadGraph();
+  if (args.scope === undefined) {
+    if (!args.node_id) throw blocked('discard needs node_id and change, or scope "change" with change.');
+    const node = findNode(graph, args.node_id);
+    if (!node.shipped_at) {
+      throw blocked(`"${node.id}" has not shipped, so it has no revision to discard. Cancel it with new_status: "cancelled", or discard its whole change.`);
+    }
+    const change = resolveRevisionChange(node, args.change);
+    if (!change) throw blocked(`"${node.id}" has no open revision to discard.`);
+    gateWrite(graph, [node.id], "update_node_status");
+    if (args.dry_run) return { dry_run: true, plan: [`${node.id}: revision "${change}" -> discard`], blocked: null };
+    const files = discardRevision(node, change).changed_files;
+    refreshPersistedMap();
+    return { node_id: node.id, change, discarded: true, changed_files: changedFiles(files), ...mutationTail(loadGraph(), node.id) };
+  }
+  const change = args.change!;
+  const members = changeMembers(graph, change).map((n) => findNode(graph, n.id));
+  const revised = graph.nodes.filter((n) => n.shipped_at && revisionFor(n, change));
+  const preShip = members.filter((n) => !n.shipped_at);
+  if (revised.length === 0 && preShip.length === 0) throw blocked(`change "${change}" has no members: nothing to discard.`);
+  gateWrite(graph, [...revised, ...preShip].map((n) => n.id), "update_node_status");
+  const going = new Set(preShip.map((n) => n.id));
+  const problems = pointersInto(graph, going, change).map(
+    (p) => `"${p.source}" ${p.type} "${p.target}" (${p.where}) points at a node this discard removes: link_nodes({ source_id: "${p.source}", target_id: "${p.target}", edge_type: "${p.type}", remove: true }).`
+  );
+  if (problems.length > 0) throw blocked(`discard of change "${change}" wrote nothing: ${problems.join(" ")}`);
+  if (args.dry_run) {
+    return { dry_run: true, change, plan: [...revised.map((n) => `${n.id}: revision "${change}" -> discard`), ...preShip.map((n) => `${n.id}: node -> discard`)], blocked: null };
+  }
+  const claimed = new Set(expandClaims(preShip.flatMap((n) => n.implements ?? [])));
+  const files: string[] = [];
+  for (const node of revised) files.push(...discardRevision(node, change).changed_files);
+  for (const node of preShip) files.push(...removeNode(node));
+  const { synced } = recomputeAndSync(loadGraph());
+  files.push(...synced);
+  const root = projectRoot();
+  const stillClaimed = new Set(expandClaims(loadGraph().nodes.filter((n) => isPipelineNodeType(n.type)).flatMap((n) => n.implements ?? [])));
+  const unclaimed = [...claimed].filter((f) => !stillClaimed.has(f) && fs.existsSync(path.join(root, f))).sort();
+  return {
+    change,
+    discarded: { revisions: revised.map((n) => n.id), nodes: preShip.map((n) => n.id) },
+    ...(unclaimed.length ? { unclaimed_files: unclaimed } : {}),
     changed_files: changedFiles(files),
-    ...mutationTail(loadGraph(), node_id, args.verbose),
   };
 }

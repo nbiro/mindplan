@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Rebase records no conflicts: a revision whose live moved is carried onto new live, sent to draft with live_changed, and its base also hashes edges and claims.
+- Date: 2026-12-07
