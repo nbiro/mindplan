@@ -4,9 +4,9 @@ type: Interaction
 title: "Shape the graph"
 description: "An agent creates a node with its outgoing edges, and adds or removes edges between existing nodes, one or a batch, all or none. An edge on a shipped node goes into a revision of a change."
 state: stable
-shipped_at: 2026-12-07T15:43:57.372Z
+shipped_at: 2026-12-07T22:12:11.654Z
 created_at: 2026-10-31T11:58:03.472Z
-updated_at: 2026-12-07T15:43:57.372Z
+updated_at: 2026-12-07T22:12:11.654Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -55,7 +55,7 @@ An agent calls `create_node` when no existing node fits, before any code for the
 - An edge written to a `ready` slot moves it back to `draft` and reports `readiness_reset`.
 - After writing, Capability states and stability are recomputed.
 - The project rules gate applies, and the orientation gate on every source.
-- **Output:** `node_id` (or `node_ids` when the batch has several sources), `opened_revision?` (each node and change it opened), `readiness_reset?`, `capabilities_recomputed?`, `changed_files`, and for a single source its `state` and open `revisions`.
+- **Output:** `node_id` (or `node_ids` when the batch has several sources), `opened_revision?` (each node and change it opened) with `opened_revision_note?` (says the opened revisions take edges only, and names the call that records a change that kept behavior and the call that reopens the node for text or claims), `readiness_reset?`, `capabilities_recomputed?`, `changed_files`, and for a single source its `state` and open `revisions`.
 
 ## Acceptance Criteria
 
@@ -63,7 +63,7 @@ An agent calls `create_node` when no existing node fits, before any code for the
 - `create_node` with an illegal edge is Blocked naming the edge's position, and no node is written.
 - An Interaction → Interaction `depends_on` is Blocked, and so are a self-link, a duplicate, and an edge that closes a `depends_on` cycle.
 - A batch whose third edge is illegal is Blocked naming edge 3, and nothing is written; two edges that close a cycle only together are Blocked.
-- `link_nodes` with `change` on a shipped node with no revision of it opens a draft revision of that change holding the edge as a delta; live's edges are unchanged.
+- `link_nodes` with `change` on a shipped node with no revision of it opens a draft revision of that change holding the edge as a delta; live's edges are unchanged. The reply names the opened revision and carries a note that it takes edges only; a second edge into the same revision carries neither.
 - `link_nodes` without `change` on a shipped node with no open revision is Blocked naming `change`.
 - A Bug's `affects` edge is written live and makes a shipped target `unstable`.
 - An edge written to a `ready` node returns `readiness_reset` and leaves it in `draft`.

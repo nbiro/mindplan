@@ -37,8 +37,23 @@ check("create_node refuses a Foundation without a role", noRole.startsWith("Bloc
     all.startsWith("Blocked: Minimum Territory Shape") && all.includes("## Purpose") && all.includes("## Contract") && all.includes("## Acceptance Criteria"),
     all
   );
-  await s.call("patch_node_territory", { node_id: "f-db", body: BODY.Foundation("Database").replace("## Contract\n\nDependents read and write records; a write is atomic.\n\n", "") });
-  const missing = await s.blocked("update_node_status", { node_id: "f-db", new_status: "ready" });
+  const whole = await s.call("patch_node_territory", { node_id: "f-db", body: BODY.Foundation("Database") });
+  check("a body with every required section reports none missing", !("missing_sections" in whole) && !("missing_sections_note" in whole), JSON.stringify(whole));
+  const renamed = await s.call("patch_node_territory", { node_id: "f-db", replace: { find: "## Contract", with: "## Agreement" } });
+  check("a replace that removes a required heading says so too", JSON.stringify(renamed.missing_sections) === '["## Contract"]', JSON.stringify(renamed));
+  const reworded = await s.call("patch_node_territory", { node_id: "f-db", reason: "text", body: "# Database\n\nStores orders.\n\n## Purpose\n\nOne place for the shared data.\n" });
+  check(
+    "a body with reason text on a node that has not shipped still lists every missing section",
+    JSON.stringify(reworded.missing_sections) === '["## Contract","## Acceptance Criteria"]' && /Foundation needs these sections before ready and ship/.test(reworded.missing_sections_note),
+    JSON.stringify(reworded)
+  );
+  const partial = await s.call("patch_node_territory", { node_id: "f-db", body: BODY.Foundation("Database").replace("## Contract\n\nDependents read and write records; a write is atomic.\n\n", "") });
+  check(
+    "a body write that leaves out a required section says so in its reply",
+    JSON.stringify(partial.missing_sections) === '["## Contract"]' && /Foundation needs this section before ready and ship/.test(partial.missing_sections_note),
+    JSON.stringify(partial)
+  );
+  const missing =await s.blocked("update_node_status", { node_id: "f-db", new_status: "ready" });
   check("a missing section is named", missing.startsWith("Blocked: Minimum Territory Shape") && missing.includes('missing required section "## Contract"'), missing);
   await s.call("patch_node_territory", {
     node_id: "f-db",

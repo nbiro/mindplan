@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Review fixes: the missing-sections hint also covers replace, and a confirmation and a linked log entry of one change no longer erase each other.
+- Date: 2026-12-07T22:18:43.141Z

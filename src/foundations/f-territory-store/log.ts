@@ -73,7 +73,8 @@ function now(): string {
 
 /**
  * Writes the log entry of `change` on `node` (replacing an earlier one of that change, except that
- * `revised` is never replaced by `touched`), then trims the log to `LOG_KEEP` entries, oldest first.
+ * `revised` and `linked` are never replaced by `touched`, and `linked` keeps the note of a `touched`
+ * it replaces), then trims the log to `LOG_KEEP` entries, oldest first.
  * Returns the repo paths written or deleted.
  */
 export function writeLogEntry(
@@ -86,11 +87,13 @@ export function writeLogEntry(
   const why = entry.why.replace(/\s+/g, " ").trim();
   if (!why) throw new Error("Blocked: a log entry needs a reason (note or why).");
   const existing = readLog(node).find((e) => e.change === entry.change);
-  if (existing?.kind === "revised" && entry.kind === "touched") return [];
+  if ((existing?.kind === "revised" || existing?.kind === "linked") && entry.kind === "touched") return [];
+  // A linked entry keeps the note of the confirmation it replaces.
+  const reason = existing?.kind === "touched" && entry.kind === "linked" ? `${why}; confirmed: ${existing.why}` : why;
   const dir = logDir(node);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${entry.change}.md`);
-  writeFileRetry(file, formatLogEntry({ change: entry.change, kind: entry.kind, why, date: entry.date ?? now() }));
+  writeFileRetry(file, formatLogEntry({ change: entry.change, kind: entry.kind, why: reason, date: entry.date ?? now() }));
   const changed = [repoRelative(file)];
   const all = readLog(node);
   // The entry just written is always kept; the oldest others go.

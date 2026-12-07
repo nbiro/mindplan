@@ -42,6 +42,7 @@ import {
 import { writeLogEntry } from "../../foundations/f-territory-store/log.js";
 import { openChanges, resolveRevisionChange, revisionFor } from "../../foundations/f-revision-model/index.js";
 import { assertPipelineTerritoryScalarsEditable, blocked, findNode } from "../../foundations/f-compiler-rules/rules.js";
+import { shapeReport } from "../../foundations/f-compiler-rules/shape.js";
 import { ruleCheckProblems } from "../../foundations/f-graph-search/rule-checks.js";
 import {
   assertRevisionTakesText,
@@ -125,6 +126,21 @@ function confirmNodes(args: PatchTerritoryArgs): Record<string, unknown> {
   return { node_ids: ids, confirmed: { change, note: note.trim() }, changed_files: changedFiles(files) };
 }
 
+/**
+ * What a body or replace write reports when it leaves the slot without sections the node's type
+ * requires: `body` replaces the scaffold headings too, `replace` can remove one, and the shape gate
+ * would otherwise say so only at ready.
+ */
+function missingSections(node: MindPlanNode, change: string | undefined): Record<string, unknown> {
+  const report = shapeReport(node, change);
+  const headings = report?.sections.filter((s) => s.status === "missing").map((s) => s.heading) ?? [];
+  if (!report || headings.length === 0) return {};
+  return {
+    missing_sections: headings,
+    missing_sections_note: `${/^[AEIOU]/.test(node.type) ? "An" : "A"} ${node.type} needs ${headings.length === 1 ? "this section" : "these sections"} before ${report.gates.join(" and ")}.`,
+  };
+}
+
 export function patchNodeTerritory(args: PatchTerritoryArgs): Record<string, unknown> {
   if (args.confirm) return confirmNodes(args);
   if (!args.node_id || args.node_ids?.length) throw blocked("patch_node_territory takes node_id (node_ids only with confirm).");
@@ -194,6 +210,10 @@ export function patchNodeTerritory(args: PatchTerritoryArgs): Record<string, unk
     );
   }
   refreshPersistedMap();
+  // A wording fix on a shipped node cannot change headings; extra.reason marks that path.
+  if ((args.body !== undefined || args.replace !== undefined) && extra.reason !== TEXT_REASON) {
+    Object.assign(extra, missingSections(findNode(loadGraph(), node.id), result.change as string | undefined));
+  }
   return {
     ...result,
     node_id: node.id,

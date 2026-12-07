@@ -4,9 +4,9 @@ type: Interaction
 title: "Edit a node's territory"
 description: "Agent writes a node's text, checklist, rules, and aliases with patch_node_territory, fixes wording on a shipped node in place, or confirms that a change left shipped nodes' behavior as it was."
 state: stable
-shipped_at: 2026-12-07T15:43:56.714Z
+shipped_at: 2026-12-07T22:18:43.135Z
 created_at: 2026-10-31T11:58:03.545Z
-updated_at: 2026-12-07T15:43:56.714Z
+updated_at: 2026-12-07T22:18:43.135Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -54,12 +54,13 @@ Let an agent write a node's text, tick its checklist, set its rules and aliases,
 
 **Confirm**
 
-- `confirm: { change, note }` with `node_id` or `node_ids` writes a `touched` entry in each node's change log for that change. It takes no other edit. Every node must be a shipped, active Foundation, Interaction, or Interface. An existing `revised` entry for the same change is kept. The log keeps at most 10 entries per node.
+- `confirm: { change, note }` with `node_id` or `node_ids` writes a `touched` entry in each node's change log for that change. It takes no other edit. Every node must be a shipped, active Foundation, Interaction, or Interface. An existing `revised` or `linked` entry for the same change is kept. The log keeps at most 10 entries per node.
 
 **Gates and result**
 
 - A node with its own rules is `Blocked: Orientation` until `orient_for_work` delivered them; every write needs the project rules delivered (`Blocked: Rules`).
 - The reply carries `node_id`, the patched fields, `state`, open `revisions`, `toggled`, `readiness_reset` or `reset` when they happened, and `changed_files`.
+- When a `body` or `replace` write leaves the slot without a section its type requires, the reply also carries `missing_sections` (their headings) and a note naming the transitions that need them. The write still happens. A section that is present but empty is not listed, and a wording fix on a shipped node reports nothing.
 
 ## Acceptance Criteria
 
@@ -73,3 +74,4 @@ Let an agent write a node's text, tick its checklist, set its rules and aliases,
 - `rules` on a shipped node is written without a revision; `""` removes the section.
 - `confirm` on two shipped nodes writes one log entry each; on a draft node it is `Blocked:`; combined with `body` it is `Blocked:`.
 - A text containing `## Rules` is `Blocked:`.
+- A `body` on a draft Foundation that has only a Behavior section is written, and the reply lists Purpose, Contract, and Acceptance Criteria in `missing_sections`; a `body` holding every required section returns no `missing_sections`. A `replace` that removes a required heading lists it, and so does a `body` write to an open revision of a shipped node.

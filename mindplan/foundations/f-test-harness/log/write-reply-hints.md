@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: SPEC and changelog document two new reply fields of patch_node_territory and link_nodes, and two test files check them; what these Foundations provide is unchanged.
+- Date: 2026-12-07T22:12:03.285Z

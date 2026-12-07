@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.2 — write replies that warn early
+
+- **A confirmation and a `linked` log entry no longer erase each other.** A confirmation recorded after an edges-only revision of the same change shipped leaves the `linked` entry in place, and a `linked` entry written over a confirmation keeps its note.
+- **A body write says which required sections it left out.** `patch_node_territory({ body })` replaces the whole body, the `create_node` headings included. When the new body, or a `replace` that removes a heading, leaves out a section the node's type requires, the reply now lists the headings in `missing_sections`, with a note naming the transitions that need them, so the gap shows at the write instead of at `ready`. The write still happens and the gate is unchanged.
+- **`link_nodes` says what the revision it opened is for.** When an edge on a shipped node opens a revision, the reply carries `opened_revision_note`: the revision takes edges only, `confirm` records a change that kept the node's behavior, and `open_next` reopens it for text or claims. The `Blocked: Reopen` on a later text write is no longer the first mention.
+
 ## 0.29.1 — smoother migrations
 
 - **A readable `setup_project` reply on a large graph.** A migration now reports each step as a count with its first 10 node ids, and when more than 30 files under `mindplan/` changed, `changed_files` lists `mindplan/` once with `mindplan_files_changed` counting them. Leftovers are still listed in full. A graph with hundreds of nodes no longer produces a reply too big to read in one go.
