@@ -5,6 +5,7 @@
  *
  * The project is the nearest folder at or above the hook payload's `cwd` that holds `mindplan/`
  * (so a session working in a git worktree checks that worktree), else CLAUDE_PROJECT_DIR, else cwd.
+ * For a shell `git push`, the folder the push runs in (`git -C`, else a leading `cd`) stands for `cwd`.
  * The package is resolved from that project, else from CLAUDE_PROJECT_DIR, else cwd (a worktree
  * often has no node_modules of its own); it always runs in the project with MINDPLAN_ROOT set to it.
  * With no installed copy it runs the published package through npx. When neither works, or the copy
@@ -68,8 +69,20 @@ function main(args) {
   }
   let payloadCwd;
   try {
-    const cwd = JSON.parse(input.toString("utf-8"))?.cwd;
-    if (typeof cwd === "string" && cwd) payloadCwd = cwd;
+    const payload = JSON.parse(input.toString("utf-8"));
+    if (typeof payload?.cwd === "string" && payload.cwd) payloadCwd = payload.cwd;
+    // A push is checked in the checkout it pushes, which may not be the session's (SPEC §11.2).
+    // The payload carries that folder as its cwd, so a copy that reads only cwd checks the right
+    // checkout, and push_folder tells a current copy not to follow the command's cd a second time.
+    const command = payload?.tool_input?.command;
+    if (payloadCwd && SHELL_TOOLS.has(payload?.tool_name) && typeof command === "string" && isGitPush(command)) {
+      const folder = pushFolder(command, payloadCwd);
+      // A folder outside any graph (say, a subshell `cd` the parse took to last) keeps the session's.
+      if (graphRootAbove(folder)) {
+        payloadCwd = folder;
+        input = Buffer.from(JSON.stringify({ ...payload, cwd: payloadCwd, push_folder: true }), "utf-8");
+      }
+    }
   } catch {
     payloadCwd = undefined;
   }
@@ -117,11 +130,114 @@ function isGitPush(command) {
   return /(^|[\s;&|(`$])git(\s+-[^\s]+(\s+[^\s-][^\s]*)?)*\s+push\b/.test(bare);
 }
 
+const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
+// The rules below are the push guard's (src/interactions/i-check-integrity/push-guard.ts), kept in step by hand.
+/** Words that change the shell's directory (bash, cmd, PowerShell). */
+const CD_WORDS = new Set(["cd", "chdir", "pushd", "set-location", "sl", "push-location"]);
+/** Words that return to the folder before the last `pushd`. */
+const POPD_WORDS = new Set(["popd", "pop-location"]);
+/** Shell keywords that can stand before a command (`then git push`, `if ($?) { git push }`). */
+const LEAD_WORDS = new Set(["then", "do", "else", "elif", "if", "!"]);
+
+/**
+ * The command split into simple commands (on `&&`, `||`, `;`, `|`, `&`, newlines), each a list of
+ * words; quotes are removed, and a quoted part joins the word around it (`X="a b"`, `"D:\My Repos"\x`).
+ */
+function simpleCommands(command) {
+  const out = [[]];
+  let word = null;
+  const flush = () => {
+    if (word !== null) out[out.length - 1].push(word);
+    word = null;
+  };
+  for (let i = 0; i < command.length; ) {
+    const c = command[i];
+    if (c === '"' || c === "'") {
+      const close = command.indexOf(c, i + 1);
+      const end = close < 0 ? command.length : close;
+      word = (word ?? "") + command.slice(i + 1, end);
+      i = end + 1;
+    } else if (c === "\n" || c === ";" || c === "|" || c === "&") {
+      flush();
+      out.push([]);
+      i += (c === "&" || c === "|") && command[i + 1] === c ? 2 : 1;
+    } else if (/\s/.test(c)) {
+      flush();
+      i++;
+    } else {
+      word = (word ?? "") + c;
+      i++;
+    }
+  }
+  flush();
+  return out.filter((words) => words.length > 0);
+}
+
+/** A folder argument the guard can follow: not named through a variable or `~`. */
+function followable(arg) {
+  return typeof arg === "string" && arg !== "" && !/[$%~]/.test(arg);
+}
+
+/** `arg` resolved against `dir`; Git Bash drive paths (`/d/x`) are understood on Windows. */
+function resolveDir(dir, arg) {
+  const win = process.platform === "win32";
+  const p = win && /^\/[a-zA-Z](\/|$)/.test(arg) ? `${arg[1]}:/${arg.slice(3)}` : arg;
+  return path.resolve(dir, p);
+}
+
+/**
+ * The folder a `git push` in `command` runs in: a `git -C` folder, else the folder earlier `cd`,
+ * `pushd`, `popd`, or `Set-Location` commands moved to, else `cwd`. A folder named through a
+ * variable or `~` is not followed.
+ */
+function pushFolder(command, cwd) {
+  let dir = cwd;
+  let previous = cwd;
+  const stack = [];
+  for (const raw of simpleCommands(command)) {
+    // Parentheses and braces of subshells and blocks, and an `if` condition such as `($?)`, are not the command.
+    const words = raw.map((w) => w.replace(/^[({]+|[)}]+$/g, "")).filter((w) => w !== "");
+    while (words.length && (LEAD_WORDS.has(words[0].toLowerCase()) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]))) {
+      const lead = words.shift().toLowerCase();
+      if (lead === "if") while (words.length && /^[$-]/.test(words[0])) words.shift();
+    }
+    const head = words[0]?.toLowerCase();
+    if (!head) continue;
+    if (POPD_WORDS.has(head)) {
+      if (stack.length) [previous, dir] = [dir, stack.pop()];
+      continue;
+    }
+    if (CD_WORDS.has(head)) {
+      const arg = words.slice(1).find((w) => (w === "-" || !w.startsWith("-")) && w.toLowerCase() !== "/d");
+      if (arg === "-") {
+        [previous, dir] = [dir, previous];
+      } else if (followable(arg)) {
+        if (head === "pushd" || head === "push-location") stack.push(dir);
+        [previous, dir] = [dir, resolveDir(dir, arg)];
+      }
+      continue;
+    }
+    if (head !== "git" && head !== "git.exe") continue;
+    let gitDir = dir;
+    let i = 1;
+    while (i < words.length && words[i].startsWith("-")) {
+      if ((words[i] === "-C" || words[i] === "-c") && i + 1 < words.length) {
+        if (words[i] === "-C" && followable(words[i + 1])) gitDir = resolveDir(gitDir, words[i + 1]);
+        i += 2;
+      } else {
+        i++;
+      }
+    }
+    if (words[i] === "push") return gitDir;
+  }
+  return cwd;
+}
+
 /** Whether a pre-tool-use payload is one the hook acts on: a host write tool, or a shell `git push`. */
 function needsPreToolUse(input) {
   try {
     const payload = JSON.parse(input.toString("utf-8"));
-    if (payload?.tool_name === "Bash" || payload?.tool_name === "PowerShell") return isGitPush(payload?.tool_input?.command ?? "");
+    if (SHELL_TOOLS.has(payload?.tool_name)) return isGitPush(payload?.tool_input?.command ?? "");
     return true;
   } catch {
     return true;

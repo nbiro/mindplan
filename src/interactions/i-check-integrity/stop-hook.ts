@@ -2,7 +2,8 @@
  * The Claude Code Stop hook (SPEC §11.4) — owned by i-check-integrity: a turn that changed the
  * branch does not end on a red check (`mindplan-mcp hook stop`, wired by the Claude Code plugin). It
  * looks at what the branch changed against the base (commits and working tree), so an agent that
- * commits before it stops is still checked, and sends back only the Blocked: lines.
+ * commits before it stops is still checked, and sends back only the Blocked: lines, leaving out
+ * Changed files, which waits for the hand-off (push guard, CI).
  */
 
 import * as fs from "fs";
@@ -15,6 +16,9 @@ import { runIntegrityCheck } from "./check.js";
 
 /** At most this many Blocked: entries go into a hook's reason; the rest are counted. */
 export const STOP_HOOK_MAX_FAILURES = 10;
+
+/** The start of a Changed files failure line, which the stop hook does not send back. */
+const CHANGED_FILES_PREFIX = "Blocked: Changed files:";
 
 export const STOP_HOOK_LEAD = "MindPlan check failed: fix these before you end the turn, or tell the user why you cannot.";
 
@@ -55,8 +59,10 @@ export function stopHookDecision(input: unknown): StopHookOutput | null {
     if (!fs.existsSync(path.join(root, "mindplan"))) return null;
     if (!branchChanged(root)) return null;
     const result = runIntegrityCheck({ cwd: root });
-    if (result.ok) return null;
-    return { decision: "block", reason: failureReason(STOP_HOOK_LEAD, result.failures) };
+    // Recording a change is a hand-off duty (d-stop-hook-skips-changed-files): the push guard and CI hold it.
+    const failures = result.failures.filter((f) => !f.startsWith(CHANGED_FILES_PREFIX));
+    if (failures.length === 0) return null;
+    return { decision: "block", reason: failureReason(STOP_HOOK_LEAD, failures) };
   } catch {
     return null;
   }

@@ -1031,7 +1031,7 @@ Call it when `get_project` or a `Blocked: Version` names it, or the user asks to
 
 - **Input:** `ci` (`"github"`: also write the optional check workflow, §11.5), `install_hook` (also merge the Claude Code hooks into `.claude/settings.json`, §11.5).
 - **Effect:** with no graph, creates `mindplan/` with its stamp. With a graph that needs migrating, runs the migration and stamps it (§1.3). An up-to-date graph is left as it is.
-- **Output:** `{ created, migrated?: { from_level, to_level, migrations, leftovers }, changed_files, hook?, ci?, pointer, guide }`.
+- **Output:** `{ created, migrated?: { from_level, to_level, migrations, leftovers }, changed_files, mindplan_files_changed?, hook?, ci?, pointer, guide }`. `migrations` gives each step that changed something as `{ count, first }` (at most 10 node ids); `leftovers` is complete. When more than 30 files under `mindplan/` changed, `changed_files` lists `mindplan/` once in their place and `mindplan_files_changed` counts them, so the reply stays readable on a large graph.
 
 ---
 
@@ -1055,14 +1055,14 @@ Hooks are how MindPlan holds an agent to the graph without CI. They exist for Cl
 
 ### 11.1 Launcher
 
-The plugin wires every hook through one launcher. It picks the project as the nearest folder at or above the payload's `cwd` that holds `mindplan/`, so a session in a git worktree checks that worktree. It runs the project's installed `mindplan-mcp`; when the project has none, it falls back to `npx -y mindplan-mcp`. **A hook that cannot run says so:** when neither works, or the copy is too old for the hook, the launcher answers itself, naming the reason and the fix (`npm install -D mindplan-mcp`): the session-start hook with one sentence for the session's context, and a push with a notice carrying the same sentence and no permission decision, so the push still goes through the user's usual permission flow. It never fails silently.
+The plugin wires every hook through one launcher. It picks the project as the nearest folder at or above the payload's `cwd` that holds `mindplan/`, so a session in a git worktree checks that worktree. For a shell `git push`, the folder the push runs in (§11.2) takes the place of `cwd`, so the push is checked by the copy and the graph of the checkout it pushes. It passes that folder on as the payload's `cwd`, with `push_folder: true` so the push guard does not follow the command's changes of directory a second time. It runs the project's installed `mindplan-mcp`; when the project has none, it falls back to `npx -y mindplan-mcp`. **A hook that cannot run says so:** when neither works, or the copy is too old for the hook, the launcher answers itself, naming the reason and the fix (`npm install -D mindplan-mcp`): the session-start hook with one sentence for the session's context, and a push with a notice carrying the same sentence and no permission decision, so the push still goes through the user's usual permission flow. It never fails silently.
 
 ### 11.2 `pre-tool-use`
 
 Two guards, both answered with `permissionDecision: "deny"` and a reason:
 
 - **Write guard.** A host `Edit`, `MultiEdit`, `Write`, or `NotebookEdit` whose target lies inside the project's `mindplan/` is denied; the reason names the MindPlan tool to use. Reads print nothing.
-- **Push guard.** A shell command (`Bash`, `PowerShell`) that contains `git push` runs the check (§8) against the default base. When it fails, the push is denied with one lead sentence and up to 10 `Blocked:` lines, then `+N more`. When the check itself cannot run, the push is allowed and the answer says the check did not run. The guard binds the agent; a person pushing by hand is not checked.
+- **Push guard.** A shell command (`Bash`, `PowerShell`) that contains `git push` runs the check (§8) against the default base, in the folder the push runs in: the folder a `git -C` names, else the folder earlier `cd`, `pushd`, `popd`, or `Set-Location` commands in the same command moved to, else the payload's `cwd`. A folder named through a variable or `~` is not followed. When that folder is in no project with a graph, the payload's `cwd` is checked instead. When it fails, the push is denied with one lead sentence and up to 10 `Blocked:` lines, then `+N more`. When the check itself cannot run, the push is allowed and the answer says the check did not run. The guard binds the agent; a person pushing by hand is not checked.
 
 ### 11.3 `session-start`
 
@@ -1072,7 +1072,7 @@ The brief is capped at 9,500 characters, because Claude Code caps hook context a
 
 ### 11.4 `stop`
 
-With `stop_hook_active: true`, or without `mindplan/`, it prints nothing. Otherwise it looks at what the branch changed against the base (§8.3: commits and working tree); when no changed path is in the source universe or under `mindplan/`, it prints nothing. Otherwise it runs the check, and on a failure prints `{"decision":"block","reason":…}` with one lead sentence and up to 10 `Blocked:` lines, so Claude Code sends the turn back once. Warnings and info are left out.
+With `stop_hook_active: true`, or without `mindplan/`, it prints nothing. Otherwise it looks at what the branch changed against the base (§8.3: commits and working tree); when no changed path is in the source universe or under `mindplan/`, it prints nothing. Otherwise it runs the check, and on a failure prints `{"decision":"block","reason":…}` with one lead sentence and up to 10 `Blocked:` lines, so Claude Code sends the turn back once. Warnings and info are left out, and so are `Changed files` failures: recording a change is a hand-off duty, held by the push guard and CI, so a check whose only failures are `Changed files` lets the turn end.
 
 ### 11.5 Plugin, settings hook, and CI
 

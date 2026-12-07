@@ -243,7 +243,12 @@ check(
   /^state: draft$/m.test(payText) && /^depends_on_add:\n {2}- f-pay$/m.test(payText) && !/^why:/m.test(payText),
   payText.slice(0, 600)
 );
-check("the converted edge is reported", JSON.stringify(m.migrations?.plannedEdgesConverted ?? m.plannedEdgesConverted ?? m).includes("f-pay"), JSON.stringify(m).slice(0, 400));
+check(
+  "each migration step is reported as a count with its first ids, and empty steps are left out",
+  Object.values(m.migrations ?? {}).every((v) => v === true || (typeof v?.count === "number" && v.count > 0 && Array.isArray(v.first) && v.first.length <= Math.min(v.count, 10))),
+  JSON.stringify(m.migrations).slice(0, 600)
+);
+check("the converted edge is reported",JSON.stringify(m.migrations?.plannedEdgesConverted ?? m.plannedEdgesConverted ?? m).includes("f-pay"), JSON.stringify(m).slice(0, 400));
 
 const tip = readFile(root, "mindplan/interactions/i-tip/i-tip.mdx");
 check("an in-review node moves to in-progress", /^state: in-progress$/m.test(tip), tip.slice(0, 300));

@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Fixes to behavior these nodes own, found migrating a consumer: oversized setup result, stop hook blocking mid-work on recording, push guard checking the wrong folder.
+- Date: 2026-12-07T21:11:00.997Z

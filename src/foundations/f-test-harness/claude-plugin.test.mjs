@@ -4,7 +4,8 @@
  * fails (up to 10 Blocked lines, then +N more) and allows it once the check passes;
  * `hook session-start` puts the brief in context for startup / clear / compact, capped at 9,500
  * characters and cut at whole rules with a pointer line, without clearing the rules gate; `hook stop`
- * blocks once on a failing check after the branch changed and stays quiet otherwise; an unknown hook
+ * blocks once on a failing check after the branch changed (Changed files left out) and stays quiet
+ * otherwise; a push is checked in the folder it runs in (`git -C`, `cd`); an unknown hook
  * exits 0 with a stderr notice; the plugin wires the three hooks through its launcher, which finds
  * the project from the payload's cwd, runs the project's install, and says so when it cannot run.
  */
@@ -12,6 +13,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { cleanEnv, commitAll, git, hook, makeNode, reporter, rmTree, session, ship, tmpProject, toolRoot, writeFile } from "./harness.mjs";
 
 const { check, done } = reporter();
@@ -60,6 +62,40 @@ commitAll(root, "graph");
     check(`${tool}: the reason has a lead sentence, at most 10 Blocked lines, then +N more`, /^MindPlan check failed/.test(reason) && blocked.length === 10 && /\+2 more/.test(reason), reason);
   }
   check("a word containing push is not a push", hook(root, "pre-tool-use", { tool_name: "Bash", tool_input: { command: "echo git-pusher" }, cwd: root }).stdout === "");
+
+  // The push is checked in the folder it runs in, not the session's.
+  const clean = tmpProject("plugin-clean");
+  {
+    const s = await session(clean);
+    await s.call("setup_project");
+    await s.close();
+  }
+  commitAll(clean, "graph");
+  for (const command of [`git -C "${clean}" push`, `cd "${clean}" && git push origin main`, `Set-Location -Path '${clean}'; git push`]) {
+    const res = hook(root, "pre-tool-use", { tool_name: "Bash", tool_input: { command }, cwd: root });
+    check(`a push into a passing checkout from a failing session folder is allowed: ${command.split(" ")[0]}`, res.stdout === "", res.stdout);
+  }
+  const { pushFolder } = await import(pathToFileURL(path.join(toolRoot, "dist/interactions/i-check-integrity/push-guard.js")).href);
+  const from = path.join(os.tmpdir(), "session");
+  const other = path.join(os.tmpdir(), "other repo");
+  for (const [command, want] of [
+    [`Set-Location '${other}'; if ($?) { git push }`, other],
+    [`cd "${other}"; if git push; then echo ok; fi`, other],
+    [`(cd "${other}" && git push)`, other],
+    [`cd "${other}" && GIT_SSH_COMMAND="ssh -i k" git push`, other],
+    [`git -c user.name="A B" -C "${other}" push`, other],
+    [`cd "${path.dirname(other)}"/"other repo" && git push`, other],
+    [`pushd "${other}" && git pull && popd && git push`, from],
+    [`cd "${other}" && cd - && git push`, from],
+    [`cd $HOME && git push`, from],
+  ]) {
+    check(`push folder: ${command}`, path.resolve(pushFolder(command, from)) === path.resolve(want), pushFolder(command, from));
+  }
+  const outside = hook(root, "pre-tool-use", { tool_name: "Bash", tool_input: { command: `(cd ${JSON.stringify(os.tmpdir())} && npm pack); git push` }, cwd: root });
+  check("a push whose folder has no graph is checked in the session folder", outside.json?.hookSpecificOutput?.permissionDecision === "deny", outside.stdout);
+  const intoFailing = hook(clean, "pre-tool-use", { tool_name: "Bash", tool_input: { command: `cd ${JSON.stringify(root)} && git push` }, cwd: clean });
+  check("a push into a failing checkout from a passing session folder is denied", intoFailing.json?.hookSpecificOutput?.permissionDecision === "deny", intoFailing.stdout);
+  rmTree(clean);
 }
 
 // --- stop ---
@@ -80,7 +116,17 @@ commitAll(root, "graph");
   writeFile(root, "src/db/db.ts", "export const db = 2;\n");
   commitAll(root, "unrecorded change");
   const committed = hook(root, "stop", {});
-  check("stop checks committed branch work against the base", committed.json?.decision === "block" && committed.json.reason.includes("Changed files"), committed.stdout);
+  check("stop lets the turn end when Changed files is the only failure", committed.stdout === "", committed.stdout);
+  const pushed = hook(root, "pre-tool-use", { tool_name: "Bash", tool_input: { command: "git push" }, cwd: root });
+  check("the push guard still denies an unrecorded change", pushed.json?.hookSpecificOutput?.permissionDecision === "deny" && /Changed files/.test(pushed.stdout), pushed.stdout);
+  writeFile(root, "src/stray/s.ts", "export const s = 1;\n");
+  commitAll(root, "stray file");
+  const mixed = hook(root, "stop", {});
+  check(
+    "stop checks committed branch work and sends back the other failures without Changed files",
+    mixed.json?.decision === "block" && mixed.json.reason.includes("Blocked: Coverage") && !mixed.json.reason.includes("Changed files"),
+    mixed.stdout
+  );
   git(root, "checkout", "-q", "main");
   check("stop without mindplan/ prints nothing", hook(tmpProject("plugin-bare", { git: false }), "stop", {}).stdout === "");
 }
@@ -197,6 +243,15 @@ function fakeInstall(version, exitCode = 0) {
   const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "mindplan-launcher-elsewhere-"));
   const viaCwd = runLauncher(elsewhere, ["hook", "stop"], JSON.stringify({ cwd: nested }));
   check("the payload cwd's graph root wins over CLAUDE_PROJECT_DIR", viaCwd.json?.root === worktree, viaCwd.stdout);
+  for (const command of [`git -C ${JSON.stringify(nested)} push`, `cd ${JSON.stringify(worktree)} && git push`]) {
+    const push = runLauncher(elsewhere, ["hook", "pre-tool-use"], JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: elsewhere }));
+    check(`a push runs the copy and graph of the checkout it pushes: ${command.split(" ")[0]}`, push.json?.root === worktree, push.stdout);
+    let forwarded = {};
+    try {
+      forwarded = JSON.parse(push.json?.input ?? "{}");
+    } catch {}
+    check(`the copy gets the push's folder as cwd, so an older copy checks it too: ${command.split(" ")[0]}`, typeof forwarded.cwd === "string" && path.resolve(forwarded.cwd).startsWith(path.resolve(worktree)) && forwarded.push_folder === true, push.json?.input);
+  }
 
   const bareWorktree = fs.mkdtempSync(path.join(os.tmpdir(), "mindplan-launcher-wt-"));
   fs.mkdirSync(path.join(bareWorktree, "mindplan"));

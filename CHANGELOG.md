@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.1 — smoother migrations
+
+- **A readable `setup_project` reply on a large graph.** A migration now reports each step as a count with its first 10 node ids, and when more than 30 files under `mindplan/` changed, `changed_files` lists `mindplan/` once with `mindplan_files_changed` counting them. Leftovers are still listed in full. A graph with hundreds of nodes no longer produces a reply too big to read in one go.
+- **The stop hook no longer sends a turn back over unrecorded changes.** `Changed files` failures are left out of the stop hook: recording a change is a hand-off duty, and work in progress (for example an uncommitted dependency bump in a claimed `package.json`) is not sent back for it. Every other failure still blocks the turn once, and the push guard and CI still fail on `Changed files`.
+- **The push guard checks the checkout it pushes.** A `git push` run with `git -C <dir>`, or after `cd`, `pushd`, or `Set-Location` in the same command, is checked in that folder, by that checkout's own `mindplan-mcp`, instead of the session's folder. A push from a migrated worktree is no longer refused because the main checkout is still at the old level.
+
 ## 0.29.0 — text gates explain themselves
 
 - **The block says why, not only how much.** A body over `shape.body_budget` or one that names file paths now says why the gate exists (a node is the contract later agents read; how the code works lives in the code), that trimming to the number misses the problem, and how to fix it: a before and after, the whole-section rewrite call, and where cut detail goes (a code comment in a claimed file, or a test). An over-long description says it is the one line agents see when they choose a node. The gates themselves are unchanged. When a walk or batch blocks several nodes, the advice comes once in full and the others point to it.
