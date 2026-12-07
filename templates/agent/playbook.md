@@ -5,7 +5,7 @@ The graph under `mindplan/` says what the product does, node by node. It exists 
 ## Your duties
 
 1. **A new behavior is a new node.** Create it (Interaction, Interface, or Foundation) and link it before you claim its files.
-2. **A node says what it does, not how.** No file paths, functions, markup, styling, or exact copy in its text.
+2. **A node says what it does, not how.** It is the contract every later agent reads before changing the code, so it must outlive refactors. No file paths, functions, markup, styling, or exact copy in its text: for a message, say what it tells the person; the exact words live in the code, and tests check them. When a gate blocks the text, rewrite it; trimming to the number misses why it blocked.
 3. **Write `mindplan/` only through the tools**; reading it is fine.
 4. **Record every change to shipped code.** Behavior changed: a revision (`open_next`). Behavior kept: `patch_node_territory({ node_id, confirm: { change, note } })`. Wording only: `reason: "text"`.
 5. **Hand off on a green check.** `run_check` passes before `ready`, before `ship`, and before you say the work is done. MindPlan runs no tests: run the ones it lists.

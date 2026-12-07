@@ -2,11 +2,11 @@
 id: i-revise-node
 type: Interaction
 title: "Revise a shipped node"
-description: "An agent asks to reopen a shipped node. The server refuses first, showing the node's dependents and recent changes, and opens a draft revision only when the agent retries with force and a reason."
+description: "An agent asks to reopen one or several shipped nodes of a change. The server refuses first, showing each node's dependents and recent changes, and opens draft revisions only when the agent retries with force and a reason."
 state: stable
-shipped_at: 2026-12-07T15:43:57.210Z
+shipped_at: 2026-12-07T19:25:57.421Z
 created_at: 2026-10-31T11:58:03.620Z
-updated_at: 2026-12-07T15:43:57.210Z
+updated_at: 2026-12-07T19:25:57.421Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -28,7 +28,7 @@ Shipped nodes stay closed by default. When an agent wants to change one, this be
 
 ## Actor & Trigger
 
-An agent calls `open_next` with a node id and a change id when the behavior, edges, or claims of a shipped Foundation, Interaction, or Interface must change.
+An agent calls `open_next` with a node id, or a list of up to 20 node ids, and a change id when the behavior, edges, or claims of shipped Foundations, Interactions, or Interfaces must change.
 
 ## Behavior
 
@@ -38,6 +38,7 @@ An agent calls `open_next` with a node id and a change id when the behavior, edg
   - With no revision of the change, a revision is written in `draft`: the given title and description or live's, live's body without rules or checklist, empty edge, claim, and test deltas, base hashes of live, the `why`, and the optional `change_ref`.
   - With a revision opened by linking, the `why` (and any given title, description, or `change_ref`) is recorded on it, which lifts its edges-only limit.
 - **Output:** `{ node_id, change, state: "draft", shape, changed_files }`, where `shape` marks each required section of the revision as `present`, `missing`, or `stub`.
+- **Several nodes of one change.** With `node_ids` instead of `node_id`, every node is validated as above before anything is refused or written, and any invalid node Blocks the whole call. The refusal gives the advice once, then each node's dependent count and change log, and names the retry with the same list. The session remembers the refusal for each node in the list. `force` opens them only when every node in the list was refused this session; otherwise the whole list is refused again. One `why` is recorded on every revision. If opening any of them fails, every revision the call already wrote is put back as it was (a new one removed, one opened by linking restored), and the call is Blocked naming the node that failed; the graph is left as it was before the call. A per-node title or description is Blocked with `node_ids`. Output: `{ node_ids, change, state: "draft", opened: [{ node_id, shape }], changed_files }`.
 - With the gates switched off for the process (test fixtures), `force` is accepted on the first call.
 
 ## Acceptance Criteria
@@ -49,3 +50,6 @@ An agent calls `open_next` with a node id and a change id when the behavior, edg
 - `open_next` without `change` is Blocked; so is a call on a Capability, a Bug, a node in `draft`, `ready`, or `in-progress`, or a retired node.
 - A second forced call for a change whose revision already has a `why` is Blocked; on a revision opened by `link_nodes`, the forced call records the `why` on it instead of opening another.
 - A node with no change log says so in the refusal.
+- `open_next({ node_ids, change })` on several shipped nodes is refused once, listing each node's dependents and change log, and writes nothing; the retry with the same list, `force: true`, and one `why` opens a draft revision on each.
+- With `node_ids`, `force` on a list that includes a node the session was not refused for is refused again for the whole list; an invalid node in the list Blocks the call and writes nothing; more than 20 ids, or both `node_id` and `node_ids`, is Blocked.
+- When opening a later node of the list fails, the revisions already written for earlier nodes are gone afterwards and the error says the graph is as it was.

@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Lean node_ids rows carry the description, and section works with node_ids, so an agent reads several nodes' text in one call.
+- Date: 2026-12-07T19:13:00.826Z

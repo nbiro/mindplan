@@ -45,7 +45,7 @@ check("create_node refuses a Foundation without a role", noRole.startsWith("Bloc
     body: BODY.Foundation("Database").replace("Dependents read and write records; a write is atomic.", "Dependents call `src/db/db.ts` and see [the schema](src/db/db.ts)."),
   });
   const paths = await s.blocked("update_node_status", { node_id: "f-db", new_status: "ready" });
-  check("a file path in the body is refused, named once", paths.startsWith("Blocked: Minimum Territory Shape") && paths.includes("names file paths") && paths.includes('"src/db/db.ts"'), paths);
+  check("a file path in the body is refused, named once", paths.startsWith("Blocked: Minimum Territory Shape") && paths.includes("names file paths") && paths.includes('"src/db/db.ts"') && paths.includes("Rewrite, don't trim"), paths);
   await s.call("patch_node_territory", { node_id: "f-db", body: BODY.Foundation("Database").replace("Dependents read", "Dependents (see `src/nowhere/x.ts`) read") });
   const notAFile = await s.raw("update_node_status", { node_id: "f-db", new_status: "ready" });
   check("a code span that names no repo file or claim is not a path", !notAFile.error, notAFile.text);
@@ -55,6 +55,12 @@ check("create_node refuses a Foundation without a role", noRole.startsWith("Bloc
   await s.call("patch_node_territory", { node_id: "f-db", body: BODY.Foundation("Database") });
   const budget = await s.blocked("update_node_status", { node_id: "f-db", new_status: "ready" });
   check("a body over config shape.body_budget is refused with its size", budget.includes("over shape.body_budget 200"), budget);
+  check(
+    "a size gap explains the budget and how to rewrite: why, a before and after, the section call, where cut detail goes",
+    budget.includes("a signal, not a target") && budget.includes("Rewrite, don't trim") && budget.includes('patch_node_territory({ node_id: "f-db"') &&
+      budget.includes("Behavior:") && budget.includes("code comment in a file the node claims"),
+    budget
+  );
   await s.call("patch_node_territory", { node_id: "f-db", rules: `- ${"A long node rule that does not count toward the body budget. ".repeat(6)}` });
   await s.call("patch_project", { config: { shape: { body_budget: 6000 } } });
 
@@ -63,7 +69,11 @@ check("create_node refuses a Foundation without a role", noRole.startsWith("Bloc
   check("a description that repeats the title is refused", echo.includes("repeats the title"), echo);
   await s.call("patch_node_territory", { node_id: "f-db", description: "x".repeat(301) });
   const long = await s.blocked("update_node_status", { node_id: "f-db", new_status: "ready" });
-  check("a description over 300 characters is refused", long.includes("301 characters"), long);
+  check(
+    "a description over 300 characters is refused with why, and without the body-rewrite advice",
+    long.includes("301 characters") && long.includes("search results") && !long.includes("Rewrite, don't trim"),
+    long
+  );
   await s.call("patch_node_territory", { node_id: "f-db", description: "" });
   await s.call("patch_node_territory", { node_id: "f-db", section: "## Purpose", text: "" });
   const several = await s.blocked("update_node_status", { node_id: "f-db", new_status: "ready" });
@@ -72,7 +82,36 @@ check("create_node refuses a Foundation without a role", noRole.startsWith("Bloc
     several.startsWith("Blocked: Minimum Territory Shape") && several.includes("empty description") && several.includes("## Purpose") && /2 problems/.test(several),
     several
   );
+  await s.call("patch_node_territory", {
+    node_id: "f-db",
+    body: BODY.Foundation("Database").replace("Dependents read and write records; a write is atomic.", "Dependents call `src/db/db.ts`."),
+  });
+  const mixed = await s.blocked("update_node_status", { node_id: "f-db", new_status: "ready" });
+  check(
+    "a path among several gaps lists them, then gives the rewrite advice once",
+    /2 problems/.test(mixed) && mixed.includes("names file paths") && mixed.split("Rewrite, don't trim").length === 2 &&
+      mixed.indexOf("Fix each before ready and ship.") < mixed.indexOf("Rewrite, don't trim"),
+    mixed
+  );
+  await s.call("patch_node_territory", { node_id: "f-db", body: BODY.Foundation("Database") });
   await s.call("patch_node_territory", { node_id: "f-db", description: "Stores orders for the behaviors that need them.", section: "## Purpose", text: "One place for order data." });
+
+  // Several blocked nodes in one walk: the advice once in full, a pointer to it on the others.
+  for (const id of ["f-long-a", "f-long-b"]) {
+    await s.call("create_node", { id, type: "Foundation", role: "infra", title: `Long ${id}`, description: "Holds shared data.", change: "long-bodies" });
+    await s.call("patch_node_territory", { node_id: id, body: BODY.Foundation(`Long ${id}`) });
+  }
+  await s.call("patch_project", { config: { shape: { body_budget: 200 } } });
+  const walk = await s.call("update_node_status", { scope: "change", change: "long-bodies", new_status: "ready", skip_blocked: true, dry_run: true });
+  const reasons = (walk.blocked ?? []).map((b) => b.reason);
+  check(
+    "a walk with several blocked nodes gives the rewrite advice in full once and points to it from the others",
+    reasons.length === 2 && reasons.filter((r) => r.includes("Rewrite, don't trim")).length === 1 &&
+      reasons.some((r) => /Rewrite it as the advice on "f-long-[ab]" says\./.test(r)) && reasons.every((r) => r.includes("over shape.body_budget 200")),
+    JSON.stringify(walk)
+  );
+  await s.call("patch_project", { config: { shape: { body_budget: 6000 } } });
+  for (const id of ["f-long-a", "f-long-b"]) await s.call("update_node_status", { node_id: id, new_status: "cancelled" });
 }
 
 // --- the build pipeline ---

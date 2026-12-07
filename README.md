@@ -88,7 +88,7 @@ Sixteen tools. Every tool takes `root`, the checkout or git worktree whose `mind
 | `link_nodes` | Add or remove edges. |
 | `set_implementation_files` | Claim a node's files and link its tests. |
 | `record_decision` | Record a choice between viable designs on the node it shapes. |
-| `open_next` | Open a revision of a shipped node. Refused once with advice; retry with `force` and `why`. |
+| `open_next` | Open a revision of one or several shipped nodes of a change. Refused once with advice; retry with `force` and `why`. |
 | `update_node_status` | Move one node, a batch, or a whole change: `ready`, `in-progress`, `ship`, `discard`, and the Bug states. |
 | `patch_project` | Change the product description, the project rules, or `mindplan/config.json`. |
 | `setup_project` | Create `mindplan/`, or migrate it from an older release. Optionally install the CI workflow or the Claude Code hook. |

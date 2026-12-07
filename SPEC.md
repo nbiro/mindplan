@@ -384,6 +384,8 @@ When a slot (a node that has not shipped, or a revision) moves to `ready`, and a
 3. **No file paths.** The body of a Foundation, Interaction, or Interface names no file: no inline code span or link target that is the path of a file in the repository or an entry some node claims. Files belong in claims.
 4. **Size.** The body is at most config `shape.body_budget` characters (§1.5), `## Rules` not counted.
 
+A description-length, file-path, or size gap says why its gate exists. When the block includes a file-path or size gap, it also says how to fix the text: why a node describes behavior, a before and after, the whole-section rewrite call, and where cut detail goes (a code comment in a claimed file, or a test). A reply that lists several blocked nodes gives that advice in full once and points to it from the others.
+
 A Bug is checked for shape only, when it moves to `resolved`. The gates judge the slot that moves, so a node shipped before this specification meets them the next time it is revised. `create_node` and a node reply (§9.3) return `shape`: each required section marked `present`, `missing`, or `stub`, while the node has a gate ahead.
 
 ### 3.4 Checklist
@@ -528,6 +530,7 @@ If it must change, call open_next again with force: true and why.
 
 - The message lists the node's log entries, newest first (at most 10 are kept, §3.7), or says there are none. `<N>` counts the node's dependents (§2.4). It is the same whether the revision is being planned or built: planning is the best moment to choose an additive design.
 - `open_next({ node_id, change, force: true, why })` opens the revision. `why` is one sentence, at most 200 characters, stored on the revision and logged when it ships. `force` is accepted only after this session received the refusal for that node and change; passed on a first call, it is refused the same way.
+- **Several nodes.** `open_next({ node_ids, change })` (up to 20, instead of `node_id`) validates every node before it refuses or writes anything. The refusal gives the advice once, then each node's dependents count and change log, and records the refusal for every node in the list. The retry with the same list, `force: true`, and one `why` opens a revision on each; if any node in the list was not refused in this session, the whole list is refused again. A per-node `title` or `description` is refused with `node_ids`. If opening any node of the list fails, the call puts back every revision it already wrote and is refused, so the graph is as it was.
 - The tool description MUST say in one sentence that reopening a shipped node is the exception and a new node that depends on it is preferred.
 
 The server judges nothing here and counts nothing. It guarantees that the agent sees the advice and the node's history at the moment of choice.
@@ -879,7 +882,7 @@ Call it to find where work lands and to read a node before working on it.
 | no argument | every active Capability as a table row: id, title, short description, member counts, open Bugs |
 | `query` (with optional `type`, `area`, `limit` 1–20, default 8) | ranked rows `{ id, type, state, title, description }`; a clear winner comes back as a node reply with `auto_focus: true` |
 | `node_id` (with optional `change`, `section`, `include_superseded`) | a **node reply** |
-| `node_ids` (up to 50; `sections: ["rules"]` for rules only) | each node lean: `{ id, type, state, title, rules, decisions: <count> }` |
+| `node_ids` (up to 50; optional `section`; `sections: ["rules"]` for rules only) | each node lean: `{ id, type, state, title, description, rules, decisions: <count> }`; with `section`, also that section of each node's live body (`null` where it has none) |
 | `change` | `{ change, members: [{ id, type, state, revision_state?, live_changed? }], rules: [{ node_id, rules }] }` |
 
 **Ranking** is by keyword over id, title, description, aliases, headings, body, and claim paths; an exact id ranks first. `area` limits ranking to one Capability's Interactions, the Interfaces exposing them, and the Foundations they depend on.
@@ -995,9 +998,9 @@ Call it when you choose between viable designs, on the node the choice shapes.
 
 Call it when a shipped node's behavior must change. Reopening a shipped node is the exception: a new node that depends on it is preferred.
 
-- **Input:** `node_id`, `change` (required), `change_ref`, `title`, `description`, `force`, `why`.
+- **Input:** `node_id` or `node_ids` (up to 20), `change` (required), `change_ref`, `title` and `description` (with `node_id` only), `force`, `why`.
 - **Effect:** §4.5. The first call is `Blocked: Reopen`. The retry with `force: true` and `why` writes `revisions/<change>/<id>.mdx` from live in state `draft`, with empty deltas and `base` hashing live. On a revision that linking opened, it records the `why` there.
-- **Output:** `{ node_id, change, state: "draft", shape, changed_files }`.
+- **Output:** `{ node_id, change, state: "draft", shape, changed_files }`; with `node_ids`, `{ node_ids, change, state: "draft", opened: [{ node_id, shape }], changed_files }`.
 
 #### `update_node_status`
 

@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: Text-gate messages and the writing guidance now say why each gate exists, how to rewrite, and where cut detail goes; the gates and what they block are unchanged.
+- Date: 2026-12-07T18:54:36.504Z

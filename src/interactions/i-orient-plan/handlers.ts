@@ -178,25 +178,49 @@ function orientRow(match: Ranked[number]): Record<string, unknown> {
   return { id: match.id, type: match.type, state: match.state, title: match.title, description };
 }
 
-/** `node_ids`: each node lean, its own rules delivered. `rulesOnly` returns only id and rules. */
-function orientForNodes(graph: MindPlanGraph, ids: string[], rulesOnly: boolean): Record<string, unknown> {
+/** One `##` section of a node's live body (rules and checklist left out), or null when it has none. */
+function sectionOrNull(node: MindPlanNode, heading: string): string | null {
+  const body = withoutOwnedSections(splitContext(readMarkdown(node, "current"))?.body ?? "").replace(/\r\n/g, "\n");
+  try {
+    return readSectionFromBody(body, heading);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `node_ids`: each node lean (with its description), its own rules delivered. `rulesOnly` returns only
+ * id and rules. `section` adds that `##` section of each node's live body, null where a node has none.
+ */
+function orientForNodes(
+  graph: MindPlanGraph,
+  ids: string[],
+  opts: { rulesOnly: boolean; section?: string }
+): Record<string, unknown> {
   if (ids.length === 0 || ids.length > MAX_ORIENT_NODES) {
     throw blocked(`orient_for_work node_ids takes 1 to ${MAX_ORIENT_NODES} ids.`);
   }
+  if (opts.rulesOnly && opts.section !== undefined) {
+    throw blocked('orient_for_work takes sections: ["rules"] or section with node_ids, not both.');
+  }
   const nodes = [...new Set(ids)].map((id) => findNode(graph, id));
+  const section = opts.section;
   delivered(nodes);
   return {
     node_ids: nodes.map((n) => n.id),
+    ...(section !== undefined ? { section } : {}),
     nodes: nodes.map((n) =>
-      rulesOnly
+      opts.rulesOnly
         ? { id: n.id, rules: n.rules ?? "" }
         : {
             id: n.id,
             type: n.type,
             state: n.state,
             title: n.title,
+            description: n.description,
             rules: n.rules ?? "",
             decisions: nodeDecisions(graph, n).length,
+            ...(section !== undefined ? { section: sectionOrNull(n, section) } : {}),
           }
     ),
   };
@@ -247,7 +271,7 @@ export async function orientForWork(args: {
     if (q || args.node_id || args.change !== undefined) {
       throw blocked('orient_for_work takes "node_ids" alone: drop "query", "node_id", and "change".');
     }
-    reply = orientForNodes(graph, args.node_ids, args.sections?.includes("rules") ?? false);
+    reply = orientForNodes(graph, args.node_ids, { rulesOnly: args.sections?.includes("rules") ?? false, section: args.section });
   } else if (args.node_id) {
     if (q) throw blocked('orient_for_work takes "query" or "node_id", not both.');
     const node = findNode(graph, args.node_id);

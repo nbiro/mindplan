@@ -16,7 +16,7 @@ export const TOOLS: ToolDef[] = [
       kind: "read",
       title: "Orient on the graph",
       description:
-        "Call to find where work lands and to read a node before working on it. No argument: the Capabilities. query: ranked rows. node_id: that node only (body, rules, files, tests, decisions, one-line links). node_ids: several nodes lean. change: its members.",
+        "Call to find where work lands and to read a node before working on it. No argument: the Capabilities. query: ranked rows. node_id: that node only (body, rules, files, tests, decisions, one-line links). node_ids: several nodes lean, plus one section each. change: its members.",
       inputSchema: {
         query: z.string().optional().describe("Free text to rank nodes by."),
         type: z.enum(NODE_TYPES).optional().describe("With query: only this node type."),
@@ -26,7 +26,7 @@ export const TOOLS: ToolDef[] = [
         change: CHANGE_ID.optional().describe("Alone: the change's members. With node_id: its revision of that change."),
         section: SECTION_READ,
         include_superseded: z.boolean().optional().describe("Also return superseded decisions."),
-        node_ids: z.array(NODE_ID).min(1).max(MAX_ORIENT_NODES).optional().describe("Read several nodes lean."),
+        node_ids: z.array(NODE_ID).min(1).max(MAX_ORIENT_NODES).optional().describe("Read several nodes lean: id, type, state, title, description, rules, decision count; with section, that section of each."),
         sections: z.array(z.enum(["rules"])).optional().describe('With node_ids: ["rules"] returns only their rules.'),
       },
     },

@@ -4,9 +4,9 @@ type: Interaction
 title: "Orient on the plan"
 description: "Agent orients before work with orient_for_work: the Capabilities, ranked rows for a query, one node's own reply, several nodes lean, or a change's members, with rules delivered."
 state: stable
-shipped_at: 2026-12-07T15:43:56.955Z
+shipped_at: 2026-12-07T19:13:00.815Z
 created_at: 2026-07-19T18:33:36.789Z
-updated_at: 2026-12-07T15:43:56.955Z
+updated_at: 2026-12-07T19:13:00.815Z
 belongs_to:
   - j-territory-sdlc
 depends_on:
@@ -23,6 +23,8 @@ leads_to:
   - i-edit-territory
 implements:
   - src/interactions/i-orient-plan/
+tests:
+  - src/foundations/f-test-harness/read-tools.test.mjs
 ---
 
 # Orient on the plan
@@ -48,7 +50,7 @@ Let an agent find where work lands and read a node before working on it: the Cap
   - `decisions`: the node's own active ones (superseded too with `include_superseded`).
   - `links`: one line per outgoing edge with the target's type, title, state, and rule count, never its text. `dependents`: how many active nodes depend on, expose, or mount it.
   - `revisions` open on it; `shape` while the node has a gate ahead; `log`, the node's change log, when it is shipped and has entries.
-- **`node_ids`** (1–50). Each node lean: `{ id, type, state, title, rules, decisions: <count> }`; with `sections: ["rules"]`, only id and rules.
+- **`node_ids`** (1–50, with optional `section`). Each node lean: `{ id, type, state, title, description, rules, decisions: <count> }`. With `section`, each row also holds that section of the node's live body, or null where the node has none. With `sections: ["rules"]`, only id and rules; combining it with `section` is `Blocked:`.
 - **`change`** alone. `{ change, members, rules }`: each member with type, state, and its revision state and `live_changed` when it has one; and each member's own rules. A change with no members is `Blocked:`.
 
 **Nothing is inherited.** A reply never carries the rules or decisions of linked nodes.
@@ -66,5 +68,6 @@ It reads only and writes nothing.
 - After that call, a write on the node that was `Blocked: Orientation` succeeds.
 - With `change` on a shipped node, the reply shows the revision's body and `live_state`; an unknown change is `Blocked:`.
 - `node_ids` with 51 ids is refused; with `sections: ["rules"]` each entry holds only id and rules.
+- `node_ids` rows carry each node's description; with `section: "## Behavior"`, each row holds that section's text, and null for a node without it.
 - `orient_for_work({ change })` lists every member with revision state and their rules; an empty change is `Blocked:`.
 - In a session that has not read the project rules, any form carries `project_rules`.
