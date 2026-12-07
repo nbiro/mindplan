@@ -3,7 +3,7 @@
 ## 0.29.0 — text gates explain themselves
 
 - **The block says why, not only how much.** A body over `shape.body_budget` or one that names file paths now says why the gate exists (a node is the contract later agents read; how the code works lives in the code), that trimming to the number misses the problem, and how to fix it: a before and after, the whole-section rewrite call, and where cut detail goes (a code comment in a claimed file, or a test). An over-long description says it is the one line agents see when they choose a node. The gates themselves are unchanged. When a walk or batch blocks several nodes, the advice comes once in full and the others point to it.
-- **Reopen several nodes at once.** `open_next({ node_ids, change })` refuses once for the whole list, showing each node's dependents and change log, and the retry with `force: true` and one `why` opens them all: two calls instead of two per node. Every node still has to be in a refusal before `force` opens it.
+- **Reopen several nodes at once.** `open_next({ node_ids, change })` refuses once for the whole list, showing each node's dependents and change log, and the retry with `force: true` and one `why` opens them all: two calls instead of two per node. Every node still has to be in a refusal before `force` opens it, and if one opening fails, the revisions already written are removed again.
 - **Lean reads show text.** `orient_for_work({ node_ids })` rows now carry each node's description, and `section` (for example `"## Behavior"`) returns that section of every node in the list.
 - **Guidance for text shown to people.** The playbook and `skill:define-entities` say to state what a message tells the person, keep the exact words in the code, and check them in tests.
 

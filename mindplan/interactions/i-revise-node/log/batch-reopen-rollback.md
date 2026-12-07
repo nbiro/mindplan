@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: A batch open_next that fails partway removes every revision it already wrote, so the graph is left as it was.
+- Date: 2026-12-07T19:25:57.426Z

@@ -104,6 +104,18 @@ const splitDir = "mindplan/interactions/i-split";
     JSON.stringify(opened)
   );
   await s.call("update_node_status", { scope: "change", change: "batch", new_status: "discard" });
+
+  // A failure on a later node removes the revisions the call already wrote.
+  writeFile(root, "mindplan/foundations/f-db/revisions/rollback/stray.txt", "left by hand\n");
+  await s.blocked("open_next", { node_ids: both, change: "rollback" });
+  const failed = await s.blocked("open_next", { node_ids: both, change: "rollback", force: true, why: "Roll back." });
+  check(
+    "when one opening of a batch fails, every revision the call wrote is removed and the error says so",
+    failed.startsWith("Blocked: open_next opened none of") && failed.includes('opening "f-db" failed') && failed.includes("graph is as it was") &&
+      !exists(root, `${splitDir}/revisions/rollback`) && exists(root, "mindplan/foundations/f-db/revisions/rollback/stray.txt"),
+    failed
+  );
+  rmTree(path.join(root, "mindplan", "foundations", "f-db", "revisions", "rollback"));
 }
 
 // --- writes go to the revision; several open need change ---

@@ -5,8 +5,10 @@
  * opened (edges only) gains its `why` the same way.
  */
 
+import * as fs from "fs";
+import * as path from "path";
 import { loadGraph, validateChangeInput } from "../../foundations/f-territory-store/store.js";
-import { openRevision, validateWhy, writeRevision } from "../../foundations/f-territory-store/revisions.js";
+import { openRevision, revisionFilePath, revisionRelativeFilePath, validateWhy, writeRevision } from "../../foundations/f-territory-store/revisions.js";
 import { readLog } from "../../foundations/f-territory-store/log.js";
 import { isInactiveNode, type MindPlanNode } from "../../foundations/f-domain-model/types.js";
 import { revisionFor } from "../../foundations/f-revision-model/index.js";
@@ -123,6 +125,37 @@ export function openNext(args: OpenNextArgs): Record<string, unknown> {
   };
 }
 
+/** What a node's revision of `change` was on disk before a batch wrote it, so a failed batch can put it back. */
+type RevisionSnapshot = { file: string; rel: string; text: Buffer | null; createdDirs: string[] };
+
+function snapshotRevision(node: MindPlanNode, change: string): RevisionSnapshot {
+  const file = revisionFilePath(node, change);
+  const text = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  // The folders a new revision would create: revisions/<change>/, and revisions/ itself when missing.
+  const createdDirs: string[] = [];
+  for (let dir = path.dirname(file), i = 0; i < 2 && !fs.existsSync(dir); dir = path.dirname(dir), i++) createdDirs.push(dir);
+  return { file, rel: revisionRelativeFilePath(node, change), text, createdDirs };
+}
+
+/** Puts every snapshot back (newest first); returns the repo paths it could not restore. */
+function restoreRevisions(snapshots: RevisionSnapshot[]): string[] {
+  const left: string[] = [];
+  for (const snap of [...snapshots].reverse()) {
+    try {
+      if (snap.text !== null) {
+        fs.writeFileSync(snap.file, snap.text);
+      } else if (snap.createdDirs.length > 0) {
+        fs.rmSync(snap.createdDirs[snap.createdDirs.length - 1], { recursive: true, force: true });
+      } else {
+        fs.rmSync(snap.file, { force: true });
+      }
+    } catch {
+      left.push(snap.rel);
+    }
+  }
+  return left;
+}
+
 /**
  * `open_next({ node_ids, change })`: several shipped nodes of one change, all or none. Every node is
  * validated before anything is refused or written. The refusal lists each node's dependents and
@@ -152,8 +185,22 @@ function openNextBatch(args: OpenNextArgs): Record<string, unknown> {
     throw new Error(batchReopenRefusal(nodes, change));
   }
   const why = validateWhy(args.why);
+  const before = nodes.map((node) => snapshotRevision(node, change));
   const changed: string[] = [];
-  for (const node of nodes) changed.push(...openOne(node, change, why, args));
+  for (const node of nodes) {
+    try {
+      changed.push(...openOne(node, change, why, args));
+    } catch (err) {
+      const left = restoreRevisions(before);
+      const message = (err instanceof Error ? err.message : String(err)).replace(/^Blocked:\s*/, "");
+      throw blocked(
+        `open_next opened none of ${ids.map((id) => `"${id}"`).join(", ")}: opening "${node.id}" failed (${message}). ` +
+          (left.length === 0
+            ? "Every revision this call wrote was removed, so the graph is as it was."
+            : `Restoring failed for ${left.map((f) => `"${f}"`).join(", ")}; check those files by hand.`)
+      );
+    }
+  }
   refreshPersistedMap();
   const after = loadGraph();
   return {
