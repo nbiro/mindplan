@@ -358,7 +358,16 @@ export function resolveCheckBase(cwd: string, explicit?: string, configured?: st
     const mb = mergeBaseWith(cwd, branch);
     if (!mb) continue;
     const time = Number(git(["log", "-1", "--format=%ct", mb], cwd)?.trim() ?? "0");
-    if (!best || time > best.time) best = { label: branch, mergeBase: mb, time };
+    // Closer means descending from the other merge base; commit time (whole seconds, often
+    // equal) only decides between merge bases on separate lines of history.
+    const closer = (): boolean => {
+      if (!best) return true;
+      if (mb === best.mergeBase) return false;
+      if (git(["merge-base", "--is-ancestor", best.mergeBase, mb], cwd) !== null) return true;
+      if (git(["merge-base", "--is-ancestor", mb, best.mergeBase], cwd) !== null) return false;
+      return time > best.time;
+    };
+    if (closer()) best = { label: branch, mergeBase: mb, time };
     if (!configured?.length) break;
   }
   // A base branch with another base to compare with is checked against it; with none, the working tree.
