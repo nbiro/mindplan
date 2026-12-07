@@ -74,6 +74,38 @@ const splitDir = "mindplan/interactions/i-split";
   await s.call("open_next", { node_id: "i-split", change: "even", force: true, why: "Even split rounds up." });
 }
 
+// --- several nodes of one change: one refusal, one forced retry ---
+{
+  const both = ["i-split", "f-db"];
+  const refusal = await s.blocked("open_next", { node_ids: both, change: "batch" });
+  check(
+    "open_next with node_ids is refused once, naming each node's dependents and history",
+    refusal.startsWith('Blocked: Reopen: 2 shipped nodes ("i-split", "f-db")') && refusal.includes('"f-db" (1 node(s) depend on it)') &&
+      refusal.split("Can this be additive?").length === 2 && refusal.includes("node_ids: [") && !exists(root, "mindplan/foundations/f-db/revisions"),
+    refusal
+  );
+  await s.blocked("open_next", { node_id: "i-split", change: "partial" });
+  const wider = await s.blocked("open_next", { node_ids: both, change: "partial", force: true, why: "Partial." });
+  check(
+    "force with a node the session was not refused for refuses the whole list again",
+    wider.startsWith("Blocked: Reopen: 2 shipped nodes") && !exists(root, `${splitDir}/revisions/partial`),
+    wider
+  );
+  const titled = await s.blocked("open_next", { node_ids: both, change: "batch", force: true, why: "Batch.", title: "X" });
+  check("a per-node title with node_ids is Blocked", titled.startsWith("Blocked:") && titled.includes("title"), titled);
+  const mixed = await s.blocked("open_next", { node_id: "i-split", node_ids: both, change: "batch" });
+  check("node_id and node_ids together are Blocked", mixed.startsWith("Blocked:") && mixed.includes("not both"), mixed);
+  const opened = await s.call("open_next", { node_ids: both, change: "batch", force: true, why: "One reason for both." });
+  check(
+    "the forced retry with the same list opens a draft revision on each with the one why",
+    opened.state === "draft" && opened.opened?.length === 2 &&
+      /^why: "One reason for both\."$/m.test(readFile(root, "mindplan/foundations/f-db/revisions/batch/f-db.mdx")) &&
+      exists(root, `${splitDir}/revisions/batch/i-split.mdx`),
+    JSON.stringify(opened)
+  );
+  await s.call("update_node_status", { scope: "change", change: "batch", new_status: "discard" });
+}
+
 // --- writes go to the revision; several open need change ---
 {
   const ambiguous = await s.blocked("patch_node_territory", { node_id: "i-split", section: "## Behavior", text: "x" });

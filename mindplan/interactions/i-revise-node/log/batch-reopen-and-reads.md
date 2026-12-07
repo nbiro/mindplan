@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: open_next takes several nodes of one change: one refusal lists each node's dependents and history, one forced retry opens them all.
+- Date: 2026-12-07T19:13:00.894Z

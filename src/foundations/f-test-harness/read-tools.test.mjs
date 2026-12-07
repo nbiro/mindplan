@@ -90,6 +90,17 @@ await ship(s, "if-app");
   const lean = await s.call("orient_for_work", { node_ids: ["i-split", "f-db"] });
   const leanRows = lean.nodes ?? lean;
   check("node_ids returns each node lean with a decision count", Array.isArray(leanRows) && leanRows.some((n) => n.id === "f-db" && n.decisions === 1 && n.rules.includes("transaction")), JSON.stringify(lean).slice(0, 400));
+  check("node_ids rows carry each node's description", leanRows.every((n) => typeof n.description === "string" && n.description.length > 0), JSON.stringify(lean).slice(0, 400));
+  const behaviors = await s.call("orient_for_work", { node_ids: ["i-split", "f-db"], section: "## Behavior" });
+  const split = behaviors.nodes.find((n) => n.id === "i-split");
+  const dbRow = behaviors.nodes.find((n) => n.id === "f-db");
+  check(
+    "node_ids with section returns that section of each node, null where a node has none",
+    behaviors.section === "## Behavior" && split.section.includes("The diner picks an option") && !split.section.includes("## Purpose") && dbRow.section === null,
+    JSON.stringify(behaviors).slice(0, 600)
+  );
+  const both = await s.blocked("orient_for_work", { node_ids: ["i-split"], section: "## Behavior", sections: ["rules"] });
+  check("node_ids with section and sections rules together is Blocked", both.startsWith("Blocked:"), both);
   const unknown = await s.blocked("orient_for_work", { node_id: "i-nope" });
   check("an unknown node is Blocked", unknown.startsWith("Blocked:"), unknown);
 }

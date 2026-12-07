@@ -4,7 +4,7 @@
 
 import { z } from "zod";
 import { CHANGE_ID, CHANGE_REF, NODE_ID, defineTool, type ToolDef } from "../../foundations/f-tool-kit/tool.js";
-import { openNext } from "./handlers.js";
+import { OPEN_NEXT_BATCH_MAX, openNext } from "./handlers.js";
 
 /** The MCP tools i-revise-node owns; if-mcp-tools mounts them. */
 export const TOOLS: ToolDef[] = [
@@ -14,9 +14,15 @@ export const TOOLS: ToolDef[] = [
       kind: "write",
       title: "Reopen a shipped node",
       description:
-        "Call when a shipped node's behavior must change. Reopening is the exception: a new node that depends on it is preferred. The first call is refused with the node's history; retry with force and why to open a draft revision.",
+        "Call when a shipped node's behavior must change. Reopening is the exception: a new node that depends on it is preferred. Refused first with each node's history; retry with force and why. node_ids reopens several at once.",
       inputSchema: {
-        node_id: NODE_ID.describe("The shipped Foundation, Interaction, or Interface."),
+        node_id: NODE_ID.optional().describe("The shipped Foundation, Interaction, or Interface."),
+        node_ids: z
+          .array(NODE_ID)
+          .min(1)
+          .max(OPEN_NEXT_BATCH_MAX)
+          .optional()
+          .describe("Instead of node_id: several shipped nodes of this change, refused once together and opened together with one why."),
         change: CHANGE_ID.describe("The change id this revision belongs to."),
         change_ref: CHANGE_REF,
         title: z.string().min(1).optional().describe("The revision's title, when it changes."),
