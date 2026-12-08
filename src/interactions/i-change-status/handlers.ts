@@ -613,25 +613,50 @@ function trialRow(
  * Validates a walk that skips what is blocked. Every row starts out as a member, read by the
  * other rows' gates as what it will be. A pass tries each row; a member that did not walk leaves
  * (and its claims leave `walk`), and the rows are tried again without it, until a pass keeps every
- * member. That last pass judged each row with exactly the members the write keeps visible.
+ * member. A row can leave only because a member that left for good stood in its way, or because
+ * a member it needs left that way: so each row that walked in some pass is then tried again with
+ * the members that stayed, and comes back when every member still walks with it. The pass that is
+ * returned judged each row with exactly the members the write keeps visible.
  */
 function simulateSkippingBlocked(
   start: MindPlanGraph,
   plan: WalkPlan[],
   decisionCtx: DecisionContext
 ): { walkable: WalkPlan[]; blocked: BlockedMember[]; warnings: string[]; walk: WalkClaims; members: string[] } {
-  const walk = walkClaims(start, plan);
+  const claims = walkClaims(start, plan);
+  const walk = new Map(claims);
   const members = new Set(plan.map((row) => row.node_id));
+  const walkedOnce = new Set<string>();
+  const walkedIn = (pass: { walkable: WalkPlan[] }) => new Set(pass.walkable.map((row) => row.node_id));
+  let pass: ReturnType<typeof skippingPass>;
   for (;;) {
-    const pass = skippingPass(start, plan, decisionCtx, walk, members);
-    const walked = new Set(pass.walkable.map((row) => row.node_id));
+    pass = skippingPass(start, plan, decisionCtx, walk, members);
+    const walked = walkedIn(pass);
+    for (const id of walked) walkedOnce.add(id);
     const left = [...members].filter((id) => !walked.has(id));
-    if (left.length === 0) return { ...pass, walk, members: [...members] };
+    if (left.length === 0) break;
     for (const id of left) {
       members.delete(id);
       walk.delete(id);
     }
   }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { node_id: id } of plan) {
+      if (members.has(id) || !walkedOnce.has(id)) continue;
+      const wider = new Set([...members, id]);
+      const widerWalk = new Map(walk);
+      if (claims.has(id)) widerWalk.set(id, claims.get(id)!);
+      const trial = skippingPass(start, plan, decisionCtx, widerWalk, wider);
+      const walked = walkedIn(trial);
+      if (![...wider].every((member) => walked.has(member))) continue;
+      members.add(id);
+      if (claims.has(id)) walk.set(id, claims.get(id)!);
+      pass = trial;
+      grew = true;
+    }
+  }
+  return { ...pass, walk, members: [...members] };
 }
 
 function skippingPass(

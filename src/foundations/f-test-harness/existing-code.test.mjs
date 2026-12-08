@@ -960,12 +960,21 @@ git(root, "checkout", "-q", "main");
 // Closing a known violation: the file two behaviors share moves, in one change, from the node that
 // owned it to a new Foundation both depend on. The walk moves the new node before the node whose
 // revision releases the file.
-for (const mode of ["one walk to ship", "a walk to in-progress, then a walk to ship", "one walk to ship with skip_blocked"]) {
+for (const mode of [
+  "one walk to ship",
+  "a walk to in-progress, then a walk to ship",
+  "one walk to ship with skip_blocked",
+  "one walk to ship with skip_blocked and a member that stays blocked",
+]) {
+  // In the last mode a further member cannot ship (it imports another behavior's file), and while it
+  // is tried it also stands in the way of the node that releases the shared file.
+  const stuck = mode.endsWith("stays blocked") ? ["i-x"] : [];
   const p = tmpProject("existing-close", {
     files: {
       "src/a/a.ts": 'import { util } from "./util.js";\nexport const a = util;\n',
       "src/a/util.ts": "export const util = 1;\n",
       "src/b/b.ts": 'import { util } from "../a/util.js";\nexport const b = util;\n',
+      "src/x/x.ts": 'import { a } from "../a/a.js";\nexport const x = a;\n',
     },
   });
   const t = await session(p);
@@ -1002,9 +1011,12 @@ for (const mode of ["one walk to ship", "a walk to in-progress, then a walk to s
     why: "util has no behavior of its own.",
   });
 
-  const walk = { scope: "change", change: "share-util", ...(mode.endsWith("skip_blocked") ? { skip_blocked: true } : {}) };
+  if (stuck.length) await makeNode(t, { id: "i-x", type: "Interaction", title: "Do x", description: "Someone does x.", change: "share-util", edges, files: ["src/x/x.ts"] });
+
+  const walk = { scope: "change", change: "share-util", ...(mode.includes("skip_blocked") ? { skip_blocked: true } : {}) };
   // A whole walk's dry run answers `blocked: null`; one that skips what is blocked lists the blocked members.
-  const clear = (d) => d.blocked === null || (Array.isArray(d.blocked) && d.blocked.length === 0 && d.plan.length > 0);
+  const blockedIds = (r) => JSON.stringify((r?.blocked ?? []).map((b) => b.node_id));
+  const clear = (d) => d.blocked === null || (Array.isArray(d.blocked) && blockedIds(d) === JSON.stringify(stuck) && d.plan.length > 0);
   if (mode.startsWith("a walk to in-progress")) {
     const dryStart = await t.call("update_node_status", { ...walk, new_status: "in-progress", dry_run: true });
     const started = await t.raw("update_node_status", { ...walk, new_status: "in-progress" });
@@ -1018,7 +1030,7 @@ for (const mode of ["one walk to ship", "a walk to in-progress, then a walk to s
   const shipped = await t.raw("update_node_status", { ...walk, new_status: "ship" });
   check(
     `moving a shared file to a new Foundation (${mode}): the walk to ship passes its dry run and its write`,
-    clear(dry) && !shipped.error && !shipped.json?.blocked,
+    clear(dry) && !shipped.error && blockedIds(shipped.json) === JSON.stringify(stuck),
     JSON.stringify({ dry: dry.blocked, shipped: shipped.text.slice(0, 600) })
   );
   check(
