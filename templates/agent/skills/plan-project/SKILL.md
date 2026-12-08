@@ -9,7 +9,7 @@ description: >-
 
 # Plan and evolve a MindPlan graph
 
-Load this when you model a product or a feature, or when work touches shipped nodes. Writing one node (sections, edges, examples) is in `define-entities` (`get_spec({ topic: "skill:define-entities" })`). Every rule here is in SPEC: `get_spec({ topic })`.
+Load this when you model a product or a feature, or when work touches shipped nodes. Writing one node (sections, edges, examples) is in `define-entities` (`get_spec({ topic: "skill:define-entities" })`). A repository that already has code starts with `map-existing-code` (`get_spec({ topic: "skill:map-existing-code" })`); the known violations it records are closed with the refactors of section 3. Every rule here is in SPEC: `get_spec({ topic })`.
 
 The test for every choice: can the next feature be added as new nodes and links, without reopening a shipped node?
 

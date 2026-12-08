@@ -4,9 +4,9 @@ type: Foundation
 title: "Framework docs"
 description: "The written contract of MindPlan for people and agents: the specification, the readme, the changelog, and the package's templates (playbook, skills, pointer, setup guide, seed brief, host integration notes, CI workflow), each stating current behavior once."
 state: stable
-shipped_at: 2026-12-07T15:43:54.850Z
+shipped_at: 2026-12-08T12:36:56.147Z
 created_at: 2026-07-19T18:33:36.834Z
-updated_at: 2026-12-07T15:43:54.850Z
+updated_at: 2026-12-08T12:36:56.147Z
 depends_on:
   - f-domain-model
 implements:
@@ -14,6 +14,10 @@ implements:
   - README.md
   - SPEC.md
   - templates/
+tests:
+  - src/foundations/f-test-harness/existing-code.test.mjs
+  - src/foundations/f-test-harness/read-tools.test.mjs
+  - src/foundations/f-test-harness/version.test.mjs
 role: infra
 ---
 
@@ -25,13 +29,13 @@ The text that tells people and agents how MindPlan behaves. Agents act on what i
 
 ## Contract
 
-- **The specification.** The normative contract: concepts and glossary, territory and config, the taxonomy and edges, what a node says and the gates on its text, the lifecycle and revisions, compiler rules, file formats, the check, the sixteen tools, the CLI, hooks and plugin, operational semantics, and the catalogue of `Blocked:` kinds. `get_spec` serves its sections by topic. The table of required sections is generated from the server's own copy.
+- **The specification.** The normative contract: concepts and glossary, territory and config, the two lists for code that predates the graph (unmapped files and known violations), the taxonomy and edges, what a node says and the gates on its text, the lifecycle and revisions, compiler rules, file formats, the check, the sixteen tools, the CLI, hooks and plugin, operational semantics, and the catalogue of `Blocked:` kinds. `get_spec` serves its sections by topic. The table of required sections is generated from the server's own copy.
 - **The changelog.** One section per release, headed by its version: what changed, what was removed and what replaces it, and an upgrade note. The only place for release history.
-- **The readme.** What MindPlan is, the concepts, requirements, install and setup, the tools one line each, the check, the hooks, the CLI, and development.
+- **The readme.** What MindPlan is, the concepts, requirements, install and setup, adopting it in a repository that already has code, the tools one line each, the check, the hooks, the CLI, and development.
 - **The playbook.** One screen that `get_project` returns every session: why the graph exists (growth by addition), the agent's duties, how to act on a `Blocked:` reply, the taxonomy and edges, how to work on the graph, and where to read more. It lists no gates: each `Blocked:` names its own fix.
-- **The skills.** `define-entities` (with examples), for creating, linking, and writing nodes, and `plan-project`, for modeling a graph, choosing between a new node and a revision, refactoring a node that keeps changing, and the extension check before `ready`. `get_spec` serves them as `skill:<name>`.
+- **The skills.** `define-entities` (with examples), for creating, linking, and writing nodes, `plan-project`, for modeling a graph, choosing between a new node and a revision, refactoring a node that keeps changing, and the extension check before `ready`, and `map-existing-code`, for bringing a repository that already has code under the graph: setting the source universe, recording unmapped files, modeling the structure the product should have, recording the known violations of that structure, and closing them. `get_spec` serves them as `skill:<name>`.
 - **The pointer.** The text `setup_project` returns for the repository's agent file: the graph's purpose, then `get_project` first, the planning duty, writes only through the tools, and `run_check` before handoff. The planning duty reads the same in the pointer, the server instructions, and the playbook. This repository's own pointer file equals it.
-- **The setup guide.** The steps `setup_project` returns: a migration path (show the changes and leftovers, refresh the pointer, commit the migration on its own), wiring the agent files, ignores, moving standing rules into the project brief with the user's approval, describing the product and where it will grow, optional hooks and CI, and a green check.
+- **The setup guide.** The steps `setup_project` returns: a migration path (show the changes and leftovers, refresh the pointer, commit the migration on its own), wiring the agent files, ignores, moving standing rules into the project brief with the user's approval, describing the product and where it will grow, the path for a repository that already has code (set the source universe, record unmapped files, then map with the skill), optional hooks and CI, and a green check.
 - **Host integration notes** for each supported agent host, an MCP registration example, and **the seed brief** setup writes.
 - **The CI template.** An optional workflow `setup_project({ ci: "github" })` writes: on each pull request it runs the plain check against the pull request's base branch.
 
@@ -50,4 +54,5 @@ Rules for every document:
 - `setup_project` returns the pointer, and this repository's pointer file is identical to it.
 - The planning duty is worded identically in the pointer, the playbook, and the server instructions.
 - No document outside the changelog names a removed tool or check mode as current.
+- `get_spec` serves the `map-existing-code` skill, and the setup guide sends a repository that already has code to it instead of asking for a node per file.
 - The changelog has a section for every published release.

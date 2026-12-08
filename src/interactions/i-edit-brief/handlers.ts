@@ -3,9 +3,21 @@
  * product description, the project rules (add, remove, or replace), and config settings.
  */
 
-import { loadProjectConfig, validateConfig, writeProjectConfig, type MindPlanProjectConfig } from "../../foundations/f-territory-store/store.js";
+import {
+  loadGraph,
+  loadProjectConfig,
+  projectRoot,
+  validateConfig,
+  writeProjectConfig,
+  type MindPlanProjectConfig,
+} from "../../foundations/f-territory-store/store.js";
 import { PROJECT_RELATIVE_PATH, loadProjectBrief, writeProjectBrief } from "../../foundations/f-territory-store/project.js";
-import { blocked } from "../../foundations/f-compiler-rules/rules.js";
+import { blocked, checkView } from "../../foundations/f-compiler-rules/rules.js";
+import { shippedOwnedFiles } from "../../foundations/f-compiler-rules/integrity.js";
+import { buildOwnershipIndex, claimantsOf } from "../../foundations/f-source-index/ownership.js";
+import { listUniverseFiles } from "../../foundations/f-source-index/universe.js";
+import { baseCommit } from "../../foundations/f-baselines/base.js";
+import { claimable, recordUnmapped } from "../../foundations/f-baselines/unmapped.js";
 import { rulesVersion } from "../../foundations/f-plan-views/views.js";
 import { ruleCheckProblems } from "../../foundations/f-graph-search/rule-checks.js";
 import * as path from "path";
@@ -146,15 +158,38 @@ type MindPlanProjectConfigPatch = {
   rule_checks?: { commands?: "off" | "local" | "always" };
 };
 
-/** patch_project (SPEC §9.4): description, rules, and config in one call. */
+/**
+ * patch_project unmapped: "record" (SPEC §1.8, §9.4): rewrites the unmapped list from the files as
+ * they stand: every source file with no shipped owner that the base commit accepts. Returns the
+ * reply's `unmapped` block and the list's path when its content changed.
+ */
+function recordUnmappedFiles(): { reply: Record<string, unknown>; changed: string | null } {
+  const root = projectRoot();
+  const graph = loadGraph();
+  const buckets = buildOwnershipIndex(checkView(graph), root);
+  const universe = claimable(listUniverseFiles(root));
+  const owned = new Set(universe.filter((f) => claimantsOf(buckets, f).length > 0));
+  const { changed, ...reply } = recordUnmapped({
+    base: baseCommit(root),
+    universe,
+    shippedOwned: shippedOwnedFiles(graph, root),
+    owned,
+    root,
+  });
+  return { reply, changed };
+}
+
+/** patch_project (SPEC §9.4): description, rules, config, and the unmapped list in one call. */
 export function patchProject(args: {
   description?: string;
   rules?: { add?: string[]; remove?: string[]; replace?: string };
   config?: MindPlanProjectConfigPatch;
+  unmapped?: "record";
 }): Record<string, unknown> {
-  if (args.description === undefined && args.rules === undefined && args.config === undefined) {
-    throw blocked("patch_project needs description, rules, or config.");
+  if (args.description === undefined && args.rules === undefined && args.config === undefined && args.unmapped === undefined) {
+    throw blocked('patch_project needs description, rules, config, or unmapped: "record".');
   }
+  if (args.unmapped !== undefined && args.unmapped !== "record") throw blocked('patch_project unmapped takes "record".');
   const files: string[] = [];
   const out: Record<string, unknown> = {};
   // Validate everything before writing anything: a refused part leaves no partial write.
@@ -177,6 +212,12 @@ export function patchProject(args: {
     const written = writeProjectConfig(config, { force: true });
     out.config = written.config;
     files.push(written.path);
+  }
+  // After the config, so a universe this call widens is the one recorded.
+  if (args.unmapped !== undefined) {
+    const { reply, changed } = recordUnmappedFiles();
+    out.unmapped = reply;
+    if (changed) files.push(changed);
   }
   return { ...out, changed_files: changedFiles(files) };
 }

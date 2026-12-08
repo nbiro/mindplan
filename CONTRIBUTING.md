@@ -27,6 +27,7 @@ While developing, run only the suites that cover your change: `npm run test:file
 | `templates/agent/project.md` | Project brief template copied to `mindplan/project.md` by `setup_project` when missing |
 | `templates/agent/skills/define-entities/` | Entity-definition skill, served by `get_spec({ topic: "skill:define-entities" })` |
 | `templates/agent/skills/plan-project/` | Planning skill, served by `get_spec({ topic: "skill:plan-project" })` |
+| `templates/agent/skills/map-existing-code/` | Skill for a repository that already has code, served by `get_spec({ topic: "skill:map-existing-code" })` |
 | `templates/agent/integrations/` | Per-agent MCP setup guides (shipped in the package, not installed) |
 | `templates/agent/agents-stub.md`, `setup-guide.md` | Pointer text and guide returned by `setup_project` |
 | `src/` | TypeScript MCP server |

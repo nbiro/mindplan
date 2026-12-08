@@ -39,7 +39,7 @@ import {
   schemaClaimEntries,
   type OtherClaims,
 } from "../../foundations/f-source-index/dominance.js";
-import { blocked, findNode, revisionGraph } from "../../foundations/f-compiler-rules/rules.js";
+import { blocked, changesWithRevisions, findNode, liveGraph, revisionGraph } from "../../foundations/f-compiler-rules/rules.js";
 import {
   applyDelta,
   diffDelta,
@@ -51,7 +51,14 @@ import {
   writeRevisionScalars,
 } from "../../foundations/f-territory-store/revisions.js";
 import type { EdgeDelta } from "../../foundations/f-domain-model/types.js";
-import { claimConflicts, findImportViolationsForClaim } from "../../foundations/f-compiler-rules/integrity.js";
+import {
+  claimConflicts,
+  findImportViolationsForClaim,
+  loadKnownViolations,
+  type ImportViolation,
+} from "../../foundations/f-compiler-rules/integrity.js";
+import { readUnmapped } from "../../foundations/f-baselines/unmapped.js";
+import { VIOLATIONS_REL, readViolations, writeViolations, type ImportPair } from "../../foundations/f-baselines/violations.js";
 import * as fs from "fs";
 import * as path from "path";
 import {
@@ -101,6 +108,18 @@ function assertAdditiveInPlace(
       `shipped "${node.id}" cannot claim ${schema.map((e) => `"${e}"`).join(", ")} in place: a migration or schema file ` +
         `(config decisions.schema_files) is decision-worthy and needs a revision, so the decision gate sees it: call open_next first.`
     );
+  }
+  // Code that predates the graph is not absorbed in place (SPEC §1.8): its node says what it does.
+  const unmapped = new Set(readUnmapped(root) ?? []);
+  if (unmapped.size > 0) {
+    const listed = expandClaims(added.filter((e) => !isGlobClaim(e)), root).filter((f) => unmapped.has(f));
+    if (listed.length > 0) {
+      throw blocked(
+        `shipped "${node.id}" cannot claim "${listed[0]}" in place: it is on the unmapped list` +
+          `${listed.length > 1 ? ` (and ${listed.length - 1} more of these files are)` : ""}. Code that predates the graph is mapped by a node ` +
+          `whose text says what it does: create a node for it, or call open_next first so "${node.id}" can describe it.`
+      );
+    }
   }
   // The other nodes' claims, collected once for every added entry.
   let others: OtherClaims | undefined;
@@ -226,7 +245,82 @@ type SetImplementationArgs = {
   attributed?: string[];
   slot?: TerritorySlot;
   change?: string;
+  /** Records the node's import violations that the base commit already has as known (SPEC §1.8). */
+  known_violations?: "record";
 };
+
+/** The `import_violations` rows of a claim reply: the importing node when the file is not this node's, and what can be recorded. */
+function violationRows(found: ImportViolation[], nodeId: string): Record<string, unknown>[] {
+  return found.map((v) => ({
+    file: v.file,
+    imports: v.imports,
+    ...(v.from_owner !== nodeId ? { owner: v.from_owner } : {}),
+    ...(v.fix ? { fix: v.fix } : { not_allowed: v.not_allowed }),
+    ...(v.recordable ? { recordable: true } : {}),
+  }));
+}
+
+/**
+ * set_implementation_files known_violations: "record" (SPEC §1.8, §9.4): rewrites the entries of
+ * the known-violations list that touch the node's claimed files. Each import of those files that
+ * breaks a rule today, in either direction, is listed when the base commit already has it and
+ * comes back in `refused` when the branch added it; entries of these files that break no rule any
+ * more are dropped. A plan is judged as the owner it will be, so the ship that follows passes. The
+ * node's files are judged in every view the check or a gate can read them in: live, and live with
+ * each open change applied (this node's revisions and other nodes'), so an entry some view still
+ * needs is never dropped. `change` is not needed and is ignored.
+ */
+function recordKnownViolations(args: { node_id: string }): Record<string, unknown> {
+  const root = projectRoot();
+  const graph = loadGraph();
+  const node = findNode(graph, args.node_id);
+  if (!isPipelineNodeType(node.type)) {
+    throw blocked(`set_implementation_files only applies to Interaction, Interface, and Foundation; "${node.id}" is a ${node.type}.`);
+  }
+  if (isInactiveNode(node)) throw blocked(`"${node.id}" is ${node.state}; a retired node records no violations.`);
+  // Every view these files can be judged in: live, and live with each open change applied.
+  const views = [liveGraph(graph), ...[...changesWithRevisions(graph)].sort().map((change) => revisionGraph(graph, change))];
+  const files = new Set<string>();
+  // Judged with no tolerance: every import of these files that breaks a rule today, in any of the views.
+  const found: ImportViolation[] = [];
+  for (const judged of views) {
+    const seen = judged.nodes.find((n) => n.id === node.id);
+    if (!seen) continue;
+    const claims = (seen.next ? seen.next.implements : seen.implements) ?? [];
+    for (const f of expandClaims(claims, root)) files.add(f);
+    found.push(...findImportViolationsForClaim(judged, root, seen, claims, undefined, { known: null }));
+  }
+  const known = loadKnownViolations(root);
+  known.prime(found.map((v) => v.file));
+  const recorded: ImportPair[] = [];
+  const refused: (ImportPair & { reason: string })[] = [];
+  const seen = new Set<string>();
+  for (const v of found) {
+    const key = `${v.file}\0${v.imports}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const refusal = known.refusal(v.file, v.imports);
+    if (refusal === null) recorded.push({ file: v.file, imports: v.imports });
+    else {
+      refused.push({
+        file: v.file,
+        imports: v.imports,
+        reason:
+          refusal === "added"
+            ? "the branch added this import"
+            : "there is no base branch to compare with, and at the last commit this import was not listed and both files already had a shipped owner",
+      });
+    }
+  }
+  const others = known.pairs.filter((p) => !files.has(p.file) && !files.has(p.imports));
+  const written = writeViolations([...others, ...recorded], root);
+  return {
+    node_id: node.id,
+    known_violations: { path: VIOLATIONS_REL, recorded, refused, total: (readViolations(root) ?? []).length },
+    changed_files: changedFiles([written]),
+    ...mutationTail(loadGraph(), node.id),
+  };
+}
 
 /**
  * Checks a revision's attributed files: each an exact repo path (no glob, no trailing `/`) that
@@ -268,8 +362,18 @@ export function setImplementationFiles(args: SetImplementationArgs & { tests_add
   const testsAsked = Boolean(tests_add?.length || tests_remove?.length);
   const claimsAsked =
     claims.add !== undefined || claims.remove !== undefined || claims.files !== undefined || claims.attributed !== undefined;
+  if (args.known_violations !== undefined) {
+    if (testsAsked || claimsAsked) {
+      throw blocked(
+        'known_violations: "record" must be the only edit in the call: read the claim reply first, then record what the base branch already had.'
+      );
+    }
+    return recordKnownViolations(args);
+  }
   if (!testsAsked && !claimsAsked) {
-    throw blocked("set_implementation_files needs add, remove, files with replace: true, attributed, tests_add, or tests_remove.");
+    throw blocked(
+      'set_implementation_files needs add, remove, files with replace: true, attributed, tests_add, tests_remove, or known_violations: "record".'
+    );
   }
   const claimResult = claimsAsked ? writeImplementationFiles(claims) : null;
   const testResult = testsAsked
@@ -407,16 +511,7 @@ function writeImplementationFiles(args: SetImplementationArgs): Record<string, u
   // Scan the claimed files now, so a missing edge is reported with the exact call that fixes it.
   const claimedGraph = loadGraph();
   const claimedNode = findNode(claimedGraph, node.id);
-  const importViolations = findImportViolationsForClaim(
-    claimedGraph,
-    projectRoot(),
-    claimedNode,
-    normalized
-  ).map((v) => ({
-    file: v.file,
-    imports: v.imports,
-    ...(v.fix ? { fix: v.fix } : { not_allowed: v.not_allowed }),
-  }));
+  const importViolations = violationRows(findImportViolationsForClaim(claimedGraph, projectRoot(), claimedNode, normalized), node.id);
   const folderClaims = folderClaimSuggestions(claimedGraph, node.id, normalized, projectRoot());
   // change is the written slot's change id (a shipped node with no open next was Blocked above).
   if (args.change !== undefined) writeChangeFrontmatter(node, { change: args.change }, slot);
@@ -475,11 +570,7 @@ function writeRevisionClaims(
   const written = loadGraph();
   const claimedGraph = revisionGraph(written, change);
   const claimedNode = findNode(claimedGraph, node.id);
-  const importViolations = findImportViolationsForClaim(claimedGraph, projectRoot(), claimedNode, normalized).map((v) => ({
-    file: v.file,
-    imports: v.imports,
-    ...(v.fix ? { fix: v.fix } : { not_allowed: v.not_allowed }),
-  }));
+  const importViolations = violationRows(findImportViolationsForClaim(claimedGraph, projectRoot(), claimedNode, normalized), node.id);
   const folderClaims = folderClaimSuggestions(claimedGraph, node.id, normalized, projectRoot());
   return {
     node_id: node.id,

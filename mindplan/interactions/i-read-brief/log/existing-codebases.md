@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: Adds the topic id existing-code for the new SPEC section on unmapped files and known violations; get_spec serves topics, tool entries, and skills as before.
+- Date: 2026-12-07T22:55:31.436Z

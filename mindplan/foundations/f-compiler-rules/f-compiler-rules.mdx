@@ -4,10 +4,11 @@ type: Foundation
 title: "Compiler rules"
 description: "Infra — the deterministic rules every transition and the check share: edge shapes, legal moves, ghost, shape and text gates, completion, start, ship, cancel, import and ownership rules, the decision gate, and computed states."
 state: stable
-shipped_at: 2026-12-07T15:43:55.464Z
+shipped_at: 2026-12-08T12:36:55.538Z
 created_at: 2026-07-15T18:51:13.232Z
-updated_at: 2026-12-07T15:43:55.464Z
+updated_at: 2026-12-08T12:36:55.538Z
 depends_on:
+  - f-baselines
   - f-domain-model
   - f-revision-model
   - f-source-index
@@ -15,6 +16,7 @@ depends_on:
 implements:
   - src/foundations/f-compiler-rules/
 tests:
+  - src/foundations/f-test-harness/existing-code.test.mjs
   - src/foundations/f-test-harness/lifecycle.test.mjs
 role: infra
 ---
@@ -23,30 +25,30 @@ role: infra
 
 ## Purpose
 
-The server refuses any move that crosses the graph's boundaries, the same way for a tool call, a batch, or the check. This Foundation holds those rules once, as pure judgments over the graph and the files on disk, so every caller reaches the same verdict.
+The server refuses any move that crosses the graph's boundaries. This Foundation holds those rules once, as pure judgments over the graph and the files on disk, so a tool call, a batch, and the check reach the same verdict.
 
 ## Contract
 
-What it provides to its dependents. Every refusal is an error that starts with `Blocked:` and names what tripped it and the call that clears it.
+Every refusal is an error that starts with `Blocked:` and names what tripped it and the call that clears it.
 
-- **Edges.** A link must have a legal shape (`belongs_to` Interaction → Capability, `depends_on` to a Foundation from an Interaction, Interface, or Foundation, `exposes` Interface → Interaction, `mounts` Foundation → Interface, `leads_to` Interaction → Interaction, `affects` Bug → Interaction, Interface, or Foundation), no self-link, no Interaction depending on another Interaction, and no `depends_on` cycle.
-- **Legal moves.** Capability states, `stable`, and `unstable` are never set by hand. A move must be legal from the slot's state; a shipped node only moves to `deprecated`, and the refusal names the person-run force-unship command for a mistaken ship. With several open revisions and no change named, the move is refused, listing them; `deprecated` always acts on live.
+- **Edges.** A link must have one of the taxonomy's legal shapes (an Interaction never depends on another Interaction), no self-link, and no `depends_on` cycle.
+- **Legal moves.** Capability states, `stable`, and `unstable` are never set by hand. A move must be legal from the slot's state; a shipped node only moves to `deprecated`, and the refusal names the force-unship command for a mistaken ship. With several open revisions and no change named, the move is refused, listing them; `deprecated` always acts on live.
 - **Ghost rules.** Moving to `ready` or `in-progress`, an Interaction needs a `belongs_to` and a `depends_on` to a Foundation, and an Interface an `exposes` to an Interaction; a Bug moving to `triaged` or `fixing` needs an `affects`.
-- **Text gates** (`Blocked: Minimum Territory Shape`, every gap in one message), when a slot moves to `ready` or ships and a Bug moves to `resolved`: each required section of its type present and written, not empty or placeholder; a Foundation has a role; the description is not empty, not the title, and at most 300 characters; the body names no repository file or claimed path in an inline code span or a link target; the body, rules excluded, is within the configured budget. It also reports each required section as `present`, `missing`, or `stub`.
+- **Text gates** (`Blocked: Minimum Territory Shape`, every gap in one message), when a slot moves to `ready` or ships and a Bug moves to `resolved`: each required section of its type written, not empty or placeholder; a Foundation has a role; the description is not empty, not the title, and at most 300 characters; the body names no repository file or claimed path in an inline code span or a link target; the body, rules excluded, is within the configured budget. It also reports each required section as present, missing, or stub.
 - **Completion Check.** A slot does not ship, and a Bug does not resolve, while its file holds an open checklist item; an item marked not applicable without a reason counts as open.
 - **Start.** A slot does not start while a file it claims is owned by a shipped node or another slot in progress, unless a revision of the same change being built releases it. A claim write that clashes with a shipped owner or another slot of its change is refused the same way.
-- **Ship gate.** The slot is `in-progress` and not stale, its checklist is complete, its text passes, its claim list is not empty and every entry exists on disk, and `depends_on` stays acyclic. It never waits on a dependency's state. The ship gate also runs the import, exclusivity, and test-presence rules on the node's files under its change.
+- **Ship gate.** The slot is `in-progress` and not stale, its checklist is complete, its text passes, its claim list is not empty and every entry exists on disk, and `depends_on` stays acyclic. It never waits on a dependency's state. Under its change it also runs the import rule on imports into and out of the node's files, and the exclusivity and test-presence rules.
 - **Cancel.** A node that never shipped is not cancelled while an active node depends on it (live or in a revision), an active Foundation mounts it, or a shipped Interface exposes it.
 - **Shipped text.** Title, description, and role of a shipped node change only through a revision or a text fix; role applies only to Foundations.
 - **Plans are invisible.** The view the check and the gates judge drops the claims of nodes in `draft` or `ready` and every revision that is not being built, stale ones included; slots a call is moving are judged as what they will be. A revision is judged under its change: live plus that change's revisions.
-- **Imports.** The import matrix: Interactions import Foundations they reach through `depends_on`; Interfaces also the Interactions they expose; Foundations also the Interfaces they mount, and an Assembler the nodes that depend on it. Reach is transitive but stops at an Assembler. A file that looks like a test, linked to node A, may import A and A's direct dependents. Each violation carries its fix: the `link_nodes` call that makes it legal, or why no edge can.
-- **Ownership and coverage.** Finds every file with more than one owner; for a file with none, names the probable owner (the closest claim by folder) and the calls that would claim it. Warns when one route family has several owners.
-- **Decision gate.** A slot is decision-worthy when it is a revision of a shipped Foundation, claims a new migration or schema file, is a revision of a shipped node with more dependents than the configured limit, or adds or removes a `depends_on` on a shipped node. It has a decision when one is recorded under its change since the change started, names the node, or sits in the revision. Missing: a `decision:` warning while building, `Blocked: Decision` at ship with the `record_decision` call to make.
+- **Imports.** The import matrix: Interactions import Foundations they reach through `depends_on`; Interfaces also the Interactions they expose; Foundations also the Interfaces they mount, and an Assembler the nodes that depend on it. Reach is transitive but stops at an Assembler. A file that looks like a test, linked to node A, may import A and A's direct dependents. Each violation carries its fix: the `link_nodes` call that makes it legal, or why no edge can. A listed known violation passes while the base branch's copy of the importing file has the import; an unlisted one older than the branch names the call that records it.
+- **Ownership and coverage.** Finds every file with more than one owner; for a file with none, names the probable owner and the calls that would claim it. Warns when one route family has several owners.
+- **Decision gate.** A slot is decision-worthy when it is a revision of a shipped Foundation, claims a new migration or schema file, is a revision of a shipped node with more dependents than the configured limit, or adds or removes a `depends_on` on a shipped node. It has a decision when one is recorded under its change since the change started, names the node, or sits in the revision. Missing: a `decision:` warning while building, `Blocked: Decision` at ship, naming the `record_decision` call.
 - **Computed states.** A shipped node is `unstable` while an open Bug affects it, else `stable`. A Capability is `evolving`, `stable`, `incubation`, or `draft` from its shipped and still-building Interactions.
 - **Recovery.** Validates a force unship: the person's confirmation, a shipped node with no open revision and no shipped dependents, a pre-ship target state.
 - **Reach.** Transitive dependents through `depends_on` with distance; an Interaction's exposing Interfaces, Capabilities, and `leads_to` successors.
 
-It writes nothing; verdicts depend only on the graph, the files on disk, git, and config.
+It writes nothing; verdicts depend only on the planning tree, the files on disk, git, and config.
 
 ## Acceptance Criteria
 
@@ -58,3 +60,4 @@ It writes nothing; verdicts depend only on the graph, the files on disk, git, an
 - A draft node's claims do not count as ownership in the check.
 - A revision that adds a `depends_on` to a shipped node does not ship without a recorded decision.
 - Setting `stable` by hand is refused.
+- A node does not ship while another owner's file imports its file against the matrix.

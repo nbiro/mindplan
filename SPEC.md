@@ -70,7 +70,7 @@ f-design-system, f-nextjs    f-db-core, f-stripe      Foundations
 
 **How the graph ties to the code.**
 
-- **Each node owns files.** An Interaction, Interface, or Foundation **claims** the files that implement it, and every source file has exactly one owner.
+- **Each node owns files.** An Interaction, Interface, or Foundation **claims** the files that implement it, and every source file has exactly one owner. (A repository that had code before its graph lists the files no node describes yet, §1.8.)
 - **Code imports only along edges.** The files of `i-checkout-split` may import the files of `f-db-core` because the edge exists. Importing another Interaction's files is refused.
 - **A node says what it does, not how.** Its text describes behavior someone could check. File names, functions, and the wording of a button live in the code.
 
@@ -85,9 +85,11 @@ f-design-system, f-nextjs    f-db-core, f-stripe      Foundations
    - A change that leaves behavior as it was (new copy, a refactor, a fix) needs no new text. The node records a one-line **confirmation**.
    - A change to behavior needs a **revision**: a draft of the node's next text, kept beside the live one until it ships. Asking for one is refused first, with the node's recent history and the advice to add a node or refactor; the agent may then insist.
 5. **Group the work.** A **change** is a label that ties the nodes of one piece of work together, so they can be read and moved as one.
-6. **Keep it true.** One **check** compares the graph with the code: every file has an owner, imports follow edges, and shipped code that changed is recorded on its node. Hooks run the check at the end of a turn and before a push.
+6. **Keep it true.** One **check** compares the graph with the code: every file has an owner or is a listed unmapped file, imports follow edges, and shipped code that changed is recorded on its node. Hooks run the check at the end of a turn and before a push.
 
 A **Bug** records a defect on shipped work and has its own short pipeline.
+
+**A repository that already has code** does not have to describe all of it before the check passes. It starts from two lists: the files no node describes yet, and the imports that already break the import rules. Both accept only what the base branch already had. From the first day a new file needs a node, and an import between two files that have owners has to follow an edge, while the old code is mapped step by step (§1.8).
 
 ### 0.3 Glossary
 
@@ -97,6 +99,7 @@ A **Bug** records a defect on shipped work and has its own short pipeline.
 | **Additive change** | A change made by adding nodes and edges, leaving shipped nodes closed. | §0.1, §4.6 |
 | **Assembler** | The Foundation role for the framework that composes everything into something that runs. It may import the nodes that depend on it. | §1.6, §2.2 |
 | **Base branch** | The branch the work is developed against. "Changed on the branch" is measured from it. | §8.3 |
+| **Base commit** | The commit the two lists for code that predates the graph are measured against: the merge base with the base branch, or the current commit when only the working tree counts. | §1.8 |
 | **Being built** | In `in-progress`: a node, or a revision. The check sees it, and it owns its files. | §8.1 |
 | **`Blocked:`** | How the server refuses a call. The message names what tripped it and the call that clears it. | §5.1, Appendix A |
 | **Body** | The Markdown text of a node file below the frontmatter. | §3 |
@@ -117,6 +120,7 @@ A **Bug** records a defect on shipped work and has its own short pipeline.
 | **Graph** | All nodes and edges under `mindplan/`. | §7 |
 | **Interaction** | A node for one self-contained behavior an actor initiates. It owns that behavior's logic and its view or handler. | §2.1 |
 | **Interface** | A node for how an actor enters Interactions: one app or channel. It mounts and wires; it owns no behavior. | §2.1 |
+| **Known violation** | An import that breaks the import rules and is on the known-violations list. It is not reported while the base commit's copy of the importing file already has it. | §1.8 |
 | **Live** | A shipped node's current file, `<id>.mdx`, as opposed to its open revisions. | §4.5 |
 | **Node** | One entry in the graph: a folder under `mindplan/` holding `<id>.mdx`. | §1.1 |
 | **Node reply** | What `orient_for_work` returns for one node: that node only. | §9.3 |
@@ -130,11 +134,12 @@ A **Bug** records a defect on shipped work and has its own short pipeline.
 | **Rules** | Standing constraints in prose. **Project rules** apply to all work; **node rules** apply to work on one node. | §1.2, §3.5 |
 | **Ship** | The move that makes a node, or a revision's text, the shipped state. A **shipped** node is `stable` or `unstable`. | §4.1, §4.4 |
 | **Slot** | Something that moves through the pipeline with a state and text of its own: a node that has not shipped, or one revision. | §3.3 |
-| **Source universe** | The files that must have an owner: config `sources` minus `exclude`. | §1.5 |
+| **Source universe** | The files that must have an owner or be an accepted unmapped file: config `sources` minus `exclude`. | §1.5 |
 | **Stale revision** | A revision whose live node changed under it. It goes back to `draft` with a note of what changed. | §4.5 |
 | **Start** | The move to `in-progress`. It turns a plan into work being built, which owns its files. | §4.1 |
 | **Territory** | The planning tree under `mindplan/`, and a node's own files within it. | §1 |
 | **Text fix** | A wording-only edit to a shipped node's text, written in place. | §9.4 |
+| **Unmapped file** | A source file that was in the repository before a node described it, on the unmapped list. It needs no owner. | §1.8 |
 
 ---
 
@@ -154,6 +159,8 @@ MindPlan prescribes only the planning tree. Interactions, Interfaces, and Founda
 │   ├── project.md                   # Project brief: description and rules (§1.2)
 │   ├── version.json                 # { package, graph, migrations } (§1.3)
 │   ├── map.md                       # Derived Mermaid snapshot: git-ignored, never in changed_files
+│   ├── unmapped.txt                 # Source files no node describes yet (§1.8); absent until recorded
+│   ├── violations.txt               # Known import violations (§1.8); absent until recorded
 │   ├── .gitignore                   # Lists map.md
 │   ├── capabilities/<id>/
 │   │   ├── <id>.mdx
@@ -190,7 +197,7 @@ The systems dialect reaches agents through five channels:
 
 - **Server instructions.** On every MCP connect, the server `instructions` MUST be a short pointer: call `get_project` before the first answer or code change; the product grows by addition; a new behavior is a new node; `mindplan/` is written through the tools only; `run_check` passes before handoff. It MUST NOT embed the playbook, the description, or the rules.
 - **Playbook.** `templates/agent/playbook.md` ships in the package and is one screen: the purpose, the agent's duties, how to act on a `Blocked:` reply, the taxonomy and edges, and how to work on the graph. `get_project` returns it with the brief.
-- **Skills.** `define-entities` (creating, linking, and writing nodes) and `plan-project` (modeling a graph, choosing between a new node and a revision, refactoring a node that keeps changing) ship in the package as reference. `get_spec` serves them (§9.3). The guidance an agent must not miss lives in tool descriptions and `Blocked:` messages; skills hold the detail those messages point to.
+- **Skills.** `define-entities` (creating, linking, and writing nodes), `plan-project` (modeling a graph, choosing between a new node and a revision, refactoring a node that keeps changing), and `map-existing-code` (bringing a repository that already has code under the graph, §1.8) ship in the package as reference. `get_spec` serves them (§9.3). The guidance an agent must not miss lives in tool descriptions and `Blocked:` messages; skills hold the detail those messages point to.
 - **Pointer file.** `setup_project` returns the pointer text for `MINDPLAN.md` at the repository root and a guide for wiring it into the host's agent files. The server MUST NOT write repo-owned agent files itself.
 - **Session brief.** In Claude Code, the plugin's session-start hook puts the brief into the session's context (§11.3).
 
@@ -232,11 +239,11 @@ Interaction, Interface, and Foundation nodes declare the files they own in serve
 | Foundation | Declared files: shared substrate by `role` (§2.2) |
 | Capability, Bug | None. A Bug's fix lands in the affected node's files |
 
-- **An owner is started or shipped.** A claim is ownership only while its slot is being built (`in-progress`) or shipped. The claim of a plan (`draft` or `ready`) reserves nothing and covers nothing (§8.2 Coverage): code on disk needs an owner that has started.
+- **An owner is started or shipped.** A claim is ownership only while its slot is being built (`in-progress`) or shipped. The claim of a plan (`draft` or `ready`) reserves nothing and covers nothing (§8.2 Coverage): code on disk needs an owner that has started, unless it is an accepted unmapped file (§1.8).
 - **Revisions hold a delta.** A revision holds its claims as a delta against live (`implements_add` / `implements_remove`, §6.2); its claim list is live with that delta applied, and `ship` writes it to live. A live entry is **released** under change C when C's revision removes it, so another member of C may claim it; the release takes effect once that revision is being built.
 - **Exclusivity.** A file has at most one owner among shipped nodes and slots in progress. A file released by a revision in progress may be claimed by another slot of the same change. `set_implementation_files` rejects a claim on a file that a shipped node or another slot of the same change already claims, unless a revision of that change releases it. Plans of different changes may overlap, and the second to start is `Blocked:` (§5.2 Rule 3).
 - **Presence.** At `ship` the claim list MUST be non-empty and every entry MUST exist on disk. While building, claims may name paths that do not exist yet.
-- **In-place additive claims.** A shipped node's live list changes only through a revision, except an additive change that `set_implementation_files` writes in place. A folder F is **dominated** by node N when N's live claims include at least one existing file directly in F and no other active node claims F or a path under it. A change is additive when every old entry is kept or covered by a new directory entry, each new entry is an exact file in a folder N dominates or a directory N dominates, and no new entry reaches a migration or schema file (config `decisions.schema_files`). Anything else is `Blocked:` and names `open_next`.
+- **In-place additive claims.** A shipped node's live list changes only through a revision, except an additive change that `set_implementation_files` writes in place. A folder F is **dominated** by node N when N's live claims include at least one existing file directly in F and no other active node claims F or a path under it. A change is additive when every old entry is kept or covered by a new directory entry, each new entry is an exact file in a folder N dominates or a directory N dominates, and no new entry reaches a migration or schema file (config `decisions.schema_files`) or an unmapped file (§1.8). Anything else is `Blocked:` and names `open_next`.
 - **Attributed files.** Some frameworks keep every migration in one folder owned by the composition root, while each schema change belongs to another node's revision. `set_implementation_files({ node_id, attributed })` lists exact files the slot adds in another node's claimed folder. That node keeps ownership; the decision gate (§5.3) and the blast radius count the files with the slot that added them. Ship drops the list.
 - Agents MUST implement only in files their node claims. Cross-cutting reuse goes through Foundations.
 
@@ -246,7 +253,7 @@ A missing config means `sources: ["src/**"]`, `exclude: []`. A present config MU
 
 | Key (default) | Valid value | Meaning |
 |---|---|---|
-| `sources` (`["src/**"]`) | list of globs | The source universe: every matching git-visible file needs an owner (§8.2) |
+| `sources` (`["src/**"]`) | list of globs | The source universe: every matching git-visible file outside `mindplan/` needs an owner (§8.2), unless it is an accepted unmapped file (§1.8) |
 | `exclude` (`[]`) | list of globs | Paths taken out of the universe |
 | `base` (the repository's default branch) | list of branch names | The branches work is developed against. The check compares with one of them (§8.3) |
 | `decisions.blast_radius` (`5`) | non-negative integer | Dependents above which a revision is decision-worthy (§5.3) |
@@ -271,12 +278,38 @@ A missing config means `sources: ["src/**"]`, `exclude: []`. A present config MU
 - **`mounts`.** Any Foundation may import exactly the Interfaces it `mounts` (a template registry, a route dispatcher). The edge permits those imports and nothing else.
 - **Test files.** A file that node A's `tests` list covers and that looks like a test (a `*.test.*` or `*.spec.*` name, or a `__tests__`, `test`, or `tests` path segment) MAY import files owned by A and by A's direct dependents (nodes with a `depends_on`, `exposes`, or `mounts` edge to A) with no edge of its own.
 - **View.** A file is judged under its owner's edges: a shipped owner's live edges plus the edge deltas of its revisions in progress; a node in progress under its own edges.
+- **Unowned files and known violations.** An import is judged only when both files have an owner, so an unmapped file that no started node claims (§1.8) is neither an importer nor a target. An import that breaks the matrix is not reported while it is an accepted known violation (§1.8).
+- **What is read.** The import rule reads the imports of `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, and `.cjs` files that name their target in a plain string (`import … from`, `export … from`, `import "…"`, `import("…")`, `require("…")`): relative specifiers, and specifiers that start with `@/`, through the `paths` of the project root's `tsconfig.json`. Any other specifier is taken for a package name and is not judged, a workspace package and an alias with another prefix included; neither is an import in any other language. In such code no import is reported and none can be a known violation.
 
 **Shared routes.** In a product with several templates, a route family (a route folder below a router root, cut after its last static segment) has one owner: the Assembler owns routes that dispatch to whichever template is active, and a template's Interface owns only routes that exist for that template alone. The check warns, and never Blocks, when one family's route files have more than one owner.
 
 ### 1.7 Graph cache
 
 The server caches parsed node records, in memory per process and in `.mindplan-cache/graph.db` at the project root. The cache is derived: the `.mdx` files stay the only source of truth, and a load MUST return what parsing every file would return. `.mindplan-cache/` is gitignored, never in `changed_files`, never part of the universe, and safe to delete. Within one tool call a later load reuses the call's earlier load for every node folder the server has not written since. `MINDPLAN_GRAPH_CACHE=off` turns the cache off for one process.
+
+### 1.8 Unmapped files and known violations
+
+A repository that had code before its graph cannot give every file an owner, or make every import follow an edge, on the day it starts. Two lists in the planning tree say what is tolerated until that code is mapped. Only the server writes them, each holds one entry per line, sorted, and neither can let new code in: an entry counts only when the base commit already had what it names. A project that never recorded anything has neither file, and the check is exactly as strict as without this section.
+
+**The base commit** is the merge base with the branch the check compares with (§8.3). When there is no such branch (on the base branch itself, or when no base branch resolves) it is the current commit, and only the working tree counts as new: what is committed there is what the base commit had. Outside git there is no base commit: every entry of both lists counts, and the check says so in an info line. A project whose default branch is neither `main` nor `master` sets config `base` (§1.5), so that its branches are measured against it.
+
+**Unmapped files** (`mindplan/unmapped.txt`): one repo-relative path per line.
+
+- A listed file in the source universe needs no owner (§8.2 Coverage) while it is **accepted**: it exists at the base commit and, there, it was already listed, or lay outside the source universe, or no list existed yet. A listed file that is not accepted is judged as if it were not listed, and its Coverage line says why.
+- `patch_project({ unmapped: "record" })` (§9.4) writes the list: every file in the source universe that has no shipped owner and would be accepted. A file the branch adds can never be listed: it needs a node, and a moved or renamed file is such a file. A project records once when it starts, and again in the call that widens `sources`: the record has to reach the base branch together with the wider universe, because a file the base commit already had in its universe and did not list can never be listed.
+- A file leaves the list when a node that claims it ships (§9.4 `update_node_status`), or when it is gone from disk. While the node that claims it is a plan or is being built, the file stays listed, so a plan that is discarded leaves the check green.
+- An unmapped file is claimed by a node that has not shipped, or by a revision. An in-place additive claim (§1.4) on it is `Blocked:`: code that predates the graph is mapped by a node whose text says what it does.
+- A listed file that no started node claims has no owner, so the import rules (§1.6) judge neither its imports nor imports of it. From the start of the node that claims it its imports are judged, though it stays listed until that node ships.
+
+**Known violations** (`mindplan/violations.txt`): one line per import, `<importing file> -> <imported file>`, both repo-relative.
+
+- An import that breaks §1.6 is not reported while it is listed and **accepted**: the importing file's content at the base commit already has an import that resolves to the imported file, and the imported file exists there. The specifiers of that content are resolved against the files and the `tsconfig.json` of the working tree. This holds wherever the import rule is judged: the check, the claim reply, and the ship gate. A listed import that is not accepted is reported like any other, and the line says why.
+- When the base commit is the current commit itself (above), what it holds says nothing about what is new. A listed import is then accepted only if that commit already listed it, or one of its two files had no shipped owner there (a file that is being mapped now): mapping can record what it finds, and making the model of mapped code stricter is recorded from a branch.
+- So code cannot add a violation between two files that have owners. An import to or from an unmapped file is not judged when it is written (§1.6); it is first judged when that file gains an owner, and the base commit then has it, so it can be listed. The list grows only when more code is mapped or the model is made stricter, and each entry is one place where the code does not yet follow the model. An entry names two paths: moving either file ends it.
+- `set_implementation_files({ node_id, known_violations: "record" })` (§9.4) rewrites the entries that touch the node's claimed files: each of the node's import violations that would be accepted is listed, and its other entries are dropped. Nothing else records a violation.
+- An entry stops counting when the import is gone from the code, or when an edge or a claim makes it legal. It is dropped the next time the list is recorded for a node whose files it touches, and on any record call once one of its files is gone from disk. Until then the check warns (§8.3) while both files still have an owner.
+
+Reading either file skips blank lines and the marker lines of a git merge conflict, so both sides of a conflict are read. The conflict itself fails the check (§8.2 Graph) until a record call rewrites the file.
 
 ---
 
@@ -474,8 +507,8 @@ Node files are MDX: JSX MAY appear in a body, and every rule ignores it. The ser
 A revision of a shipped node walks the same `draft → ready → in-progress → ship` in its own file (§4.5); the live node stays shipped meanwhile.
 
 - **Ready.** A plan moves to `ready` when its links are complete (§5.2 Rules 1 and 2) and its text passes the gates (§3.3).
-- **Start.** Moving to `in-progress` makes the slot an owner of its claims (§1.4). Code for a node is written after this move: a file on disk that only a plan claims fails the check (§8.2).
-- **Ship.** `update_node_status(..., "ship")` from `in-progress` sets `shipped_at` and computes `stable` or `unstable`. The ship gates are in §5.2 Rule 5.
+- **Start.** Moving to `in-progress` makes the slot an owner of its claims (§1.4). Code for a node is written after this move: a file on disk that only a plan claims fails the check (§8.2), unless it is an accepted unmapped file (§1.8): a plan may claim code that predates the graph.
+- **Ship.** `update_node_status(..., "ship")` from `in-progress` sets `shipped_at` and computes `stable` or `unstable`. The ship gates are in §5.2 Rule 5. A ship takes every file that gained a shipped owner off the unmapped list (§1.8).
 - **No review state.** MindPlan requires no reviewer, approval, or PR. A node waiting for review stays `in-progress`; the agent ships it when the work is done and a merge is requested. A project MAY add review through host tooling or its project rules.
 - **Readiness reset.** `ready` is a judgment about a contract. A contract write to a `ready` slot moves it back to `draft`, and the result says so (`readiness_reset`). Contract writes are: title, description, role, body text, added checklist items, a changed claim list, and an edge written to the slot. Ticking an item, a change id, rules, linked tests, aliases, and decisions are not.
 - **Cancel.** `cancelled` abandons a node that never shipped. It is `Blocked:` while an active node `depends_on` it, an active Foundation `mounts` it, or a shipped Interface `exposes` it (§4.3).
@@ -595,7 +628,7 @@ Every rejection MUST be a tool error whose text begins `Blocked: <kind or reason
 | 2 | **No ghost Interfaces.** An Interface has at least one `exposes` to an Interaction. | moving to `ready` or `in-progress` |
 | 3 | **Start.** No file the slot claims is owned by a shipped node or by another slot in progress, unless a revision of the same change that is being built, or starts in the same call, releases it (§1.4). A stale revision does not start. | moving to `in-progress` |
 | 4 | **Completion Check.** The slot holds no open checklist item (§3.4). | `ship`; a Bug's `resolved` |
-| 5 | **Ship gate.** The text passes §3.3. The claim list is not empty and every entry exists. The check's import, exclusivity, and test-presence rules pass on the node's files (§8.2). `depends_on` stays acyclic. A decision-worthy revision has a decision (§5.3). | `ship` |
+| 5 | **Ship gate.** The text passes §3.3. The claim list is not empty and every entry exists. The check's import rule passes on imports out of the node's files and into them from other owners' files, and its exclusivity and test-presence rules pass on the node's files (§8.2). `depends_on` stays acyclic. A decision-worthy revision has a decision (§5.3). | `ship` |
 | 6 | **No ghost Bugs.** A Bug has at least one `affects` edge. | a Bug moving to `triaged` or `fixing` |
 | 7 | **Computed states.** A Capability's state, `stable`, and `unstable` are never set by hand. | any status call |
 | 8 | **Edges.** Legal shape, no self-link, no duplicate, both ends exist, Interaction independence, and no `depends_on` cycle (§2.4). | `link_nodes`, `create_node` with edges |
@@ -785,14 +818,14 @@ The check sorts every node and every revision into one of three kinds:
 |---|---|
 | Graph | the graph does not load; a node id sits in two folders; a decision id is recorded in two files; a revision file does not parse; a file under `mindplan/` holds git conflict markers; `mindplan/map.md` is tracked by git. |
 | Exclusivity | a file has more than one owner among shipped nodes and slots being built (§1.4). |
-| Coverage | a file in the source universe has no owner that is shipped or being built. |
+| Coverage | a file in the source universe has no owner that is shipped or being built, and is not an accepted unmapped file (§1.8). |
 | Presence | a claim entry of a shipped node is missing on disk, unless a revision being built releases it; a `tests` entry of a shipped node matches no file. |
-| Leftovers | a retired node still claims a file on disk. |
-| Imports | an import breaks §1.6. Each line ends with its fix: the `link_nodes` call that would make it legal, or `not allowed: …` when no edge can. |
+| Leftovers | a retired node still claims a file on disk that is not an accepted unmapped file. |
+| Imports | an import breaks §1.6 and is not an accepted known violation (§1.8). Each line ends with its fix: the `link_nodes` call that would make it legal, or `not allowed: …` when no edge can. An import the base commit already has also names the call that records it. |
 | Changed files | a shipped node's files changed on the branch and the node records nothing for it (below). |
 | Rule check | a rule's command check fails, or a check line is invalid (§3.5). |
 
-**Coverage.** `Blocked: Coverage: …` names the probable owner and the exact fix. The probable owner is the node whose claim shares the longest directory prefix with the file. When only a plan claims the file, the fix is to start that plan: move it to `ready`, then to `in-progress`. When no node has a file in its folder, the line leads with the planning duty: `A new behavior is a new node: create_node(…), then set_implementation_files(…)`.
+**Coverage.** `Blocked: Coverage: …` names the probable owner and the exact fix. The probable owner is the node whose claim shares the longest directory prefix with the file. When only a plan claims the file, the fix is to start that plan: move it to `ready`, then to `in-progress`. When no node has a file in its folder, the line leads with the planning duty: `A new behavior is a new node: create_node(…), then set_implementation_files(…)`. A file that could be recorded as unmapped (§1.8) also names `patch_project({ unmapped: "record" })`, and a listed file that is not accepted says why. When more than 20 uncovered files could be recorded as unmapped, the check reports those with one lead line that gives the counts and one line per folder (the first two path segments, at most 20 folders), in place of a line per file. Every other uncovered file keeps a line of its own.
 
 **Changed files.** The graph must record every change to shipped code. For each shipped node whose claimed files include a path changed against the base (§8.3), one of these MUST hold:
 
@@ -824,8 +857,10 @@ A branch is read as the newer of its local and `origin/` copies. On a base branc
 | `decision:` | a slot being built is decision-worthy and has no decision yet (§5.3) |
 | `tests:` | a slot being built has no linked tests |
 | `routes:` | one route family has more than one owner (§1.6) |
+| `unmapped:` | unmapped files changed against the base (§1.8) |
+| `violations:` | a file with a known violation changed against the base; a listed violation no longer breaks a rule (§1.8) |
 
-Info lines: `base: compared with <ref>`; command checks skipped by config; the Changed files rule skipped for want of git.
+Info lines: `base: compared with <ref>`; command checks skipped by config; the Changed files rule skipped for want of git; `unmapped: <n> of <m> source files have no node yet`; `violations: <n> known`, with the count for each pair of node types; the two lists not measured against a base commit for want of git (§1.8).
 
 ### 8.4 Check before handoff
 
@@ -870,7 +905,7 @@ Call it before the first answer or code change in a session, and again after a c
 
 Call it for a specific rule instead of guessing or retrying.
 
-- **Input:** `topic` (a section id of this document such as `concepts`, `glossary`, `lifecycle`, `revisions`, `refactoring`, `check`; a tool name; or `skill:<name>`), `file` (a supporting file of a skill).
+- **Input:** `topic` (a section id of this document such as `concepts`, `glossary`, `lifecycle`, `revisions`, `refactoring`, `existing-code`, `check`; a tool name; or `skill:<name>`), `file` (a supporting file of a skill).
 - **Output:** `{ topic, version, text, files? }`; without `topic`, the list of topics.
 
 #### `orient_for_work`
@@ -979,12 +1014,13 @@ Call it to add or remove edges between existing nodes.
 
 #### `set_implementation_files`
 
-Call it before writing a file the node does not yet claim, and to link the tests that verify a node.
+Call it before writing a file the node does not yet claim, to link the tests that verify a node, and to record the import violations a node already had as known.
 
-- **Input:** `node_id`, `change`; `add`, `remove` (claim entries); `files` with `replace: true` (the whole list); `tests_add`, `tests_remove`; `attributed`.
+- **Input:** `node_id`, `change`; `add`, `remove` (claim entries); `files` with `replace: true` (the whole list); `tests_add`, `tests_remove`; `attributed`; `known_violations: "record"`.
 - **Claims.** A node that has not shipped: its live list. A revision: a delta. A shipped node with no open revision: an in-place additive claim only (§1.4); anything else is `Blocked:` and names `open_next`. A claim that conflicts with another owner is rejected (§1.4).
 - **Tests.** Without `change` the live list is written in place and needs no revision; with `change` on a shipped node, that revision takes it as a delta.
-- **Output:** `{ node_id, state, links_needed?, readiness_reset?, changed_files }`; `links_needed` lists the `link_nodes` calls that would make the claimed files' imports legal.
+- **Known violations.** `known_violations: "record"` MUST be the only edit in its call. It rewrites the entries of `mindplan/violations.txt` that touch the node's claimed files (§1.8): each of the node's import violations, in either direction, that would be accepted is listed, and its other entries are dropped. A node that has not shipped is judged as the owner it will be, so the ship that follows passes. The node's files are judged in every view that can read them: live, and live with each open change applied, so an entry some view still needs is never dropped. `change` is not needed and is ignored.
+- **Output:** `{ node_id, state, import_violations?, known_violations?, readiness_reset?, changed_files }`. `import_violations` lists the imports that break §1.6, out of the claimed files and into them from other owners' files, each as `{ file, imports, fix | not_allowed, owner?, recordable? }`: `fix` is the `link_nodes` call that would make the import legal (on the importing node, or on the imported node when the importer is an Assembler it should depend on), `owner` the importing node when the importing file is not this node's, and `recordable` marks an import the base commit accepts. `known_violations` is `{ path, recorded, refused, total }`: the imports listed, the ones refused because the branch added them, and the size of the list.
 
 #### `record_decision`
 
@@ -1015,15 +1051,16 @@ Call it to move nodes along a pipeline, to ship, and to discard.
 | `scope: "node_and_dependents"` + `node_id` + `new_status` | The node and its open dependents (§2.4), walked together. Same flags. |
 
 - **Statuses.** Build nodes: `draft`, `ready`, `in-progress`, `ship`, `cancelled`, `deprecated`, `discard`. Bugs: `open`, `triaged`, `fixing`, `resolved`, `wontfix`.
-- **Output:** per slot `{ node_id, state, revisions?, changed_files }`, plus `capabilities_recomputed` when a Capability's state changed, `reset` when a ship reset sibling revisions, and `warnings` on a ship with no linked tests.
+- **Output:** per slot `{ node_id, state, revisions?, changed_files }`, plus `capabilities_recomputed` when a Capability's state changed, `reset` when a ship reset sibling revisions, and `warnings` on a ship with no linked tests. A call that ships lists `mindplan/unmapped.txt` in `changed_files` when it took files off that list (§1.8).
 - A `Blocked:` move of a slot that belongs to a change ends with the scoped call that moves the whole change.
 
 #### `patch_project`
 
-Call it when the product summary, a standing rule for all work, or a setting changes.
+Call it when the product summary, a standing rule for all work, or a setting changes, and to record code that predates the graph as unmapped.
 
-- **Input:** `description`; `rules: { add?, remove?, replace? }` (`remove` by the rule's text or a fragment matching exactly one); `config: { sources?, exclude?, base?, decisions?, shape?, rule_checks? }` (§1.5).
-- **Output:** `{ path, rules_version?, changed_files }`. Writing the rules records them as delivered to the author's session.
+- **Input:** `description`; `rules: { add?, remove?, replace? }` (`remove` by the rule's text or a fragment matching exactly one); `config: { sources?, exclude?, base?, decisions?, shape?, rule_checks? }` (§1.5); `unmapped: "record"`.
+- **Unmapped.** `unmapped: "record"` writes `mindplan/unmapped.txt` (§1.8), after any `config` of the same call: every file in the source universe that has no shipped owner and would be accepted. It returns `unmapped: { path, files, added, removed, by_folder, needs_owner?, needs_owner_count?, outside_universe? }`: the size of the list and what this call added and removed; the count per folder (the first two path segments, at most 20 folders); the files with no owner that could not be listed, at most 20, with their count; and the top-level folders the source universe leaves out, with their file counts (at most 20).
+- **Output:** `{ path?, rules_version?, config?, unmapped?, changed_files }`. Writing the rules records them as delivered to the author's session.
 
 #### `setup_project`
 
@@ -1087,7 +1124,7 @@ With `stop_hook_active: true`, or without `mindplan/`, it prints nothing. Otherw
 
 ## 12. Operational Semantics
 
-- **Determinism.** For the same inputs and the same call, the server reaches the same verdict and writes the same state, timestamps excepted. A verdict depends only on: the `mindplan/` tree and the project's files on disk; git, for the base and the changed paths (§8.3) and the files a branch adds (§5.3); per-session memory, kept per root (the rules delivered, the node rules delivered, the Reopen refusals received); rules' command checks, where config lets them run; and the `MINDPLAN_VERSION_GATE` and `MINDPLAN_ORIENT_GATE` switches. The graph cache never changes a verdict, and no verdict needs the network.
+- **Determinism.** For the same inputs and the same call, the server reaches the same verdict and writes the same state, timestamps excepted. A verdict depends only on: the `mindplan/` tree and the project's files on disk; git, for the base and the changed paths (§8.3), the files a branch adds (§5.3), and what the base commit held (§1.8); per-session memory, kept per root (the rules delivered, the node rules delivered, the Reopen refusals received); rules' command checks, where config lets them run; and the `MINDPLAN_VERSION_GATE` and `MINDPLAN_ORIENT_GATE` switches. The graph cache never changes a verdict, and no verdict needs the network.
 - **Validation at transition.** Rules judge the graph and the files as they are on disk at the moment of each transition. Nothing enforces invariants between calls: an inconsistency made out of band is caught by the next gated transition or check.
 - **Out-of-band edits.** A hand edit under `mindplan/` voids the guarantees: the server judges whatever it finds on disk.
 - **Concurrency.** The server assumes a single writer per checkout. Parallel agents work in separate git worktrees, each passing its worktree as `root`; gates are per root. Git merges the graphs along with the code: revisions and log entries are one file per change, so two branches rarely touch the same file. A revision whose live node changed in the merge reads as stale (§4.5).
@@ -1109,11 +1146,11 @@ With `stop_hook_active: true`, or without `mindplan/`, it prints nothing. Otherw
 | `Ghost Interaction` / `Ghost Interface` / `Ghost Bug` | a move that needs links the node lacks | `link_nodes` (§5.2) |
 | `Start` | a move to `in-progress` that claims another owner's file, or of a stale revision | releasing or moving the claim; `ready` again (§5.2) |
 | `Cancel` | `cancelled` on a node that others still depend on | shipping it instead, or removing the edges to it (§4.1) |
-| `Coverage` | the check | a claim on a started or shipped node, or starting the plan that claims the file (§8.2) |
+| `Coverage` | the check | a claim on a started or shipped node, starting the plan that claims the file, or recording a file that predates the graph as unmapped (§8.2, §1.8) |
 | `Exclusivity` | the check, a claim, a start, a ship | one owner per file (§1.4) |
 | `Presence` | the check, a ship | the missing file, or dropping the entry (§8.2) |
 | `Leftovers` | the check | deleting the file or claiming it on an active node (§8.2) |
-| `Imports` | the check, a ship | the `link_nodes` call the line names (§1.6) |
+| `Imports` | the check, a ship | the `link_nodes` call the line names, a change to the model or the code, or recording an import the base commit already has as a known violation (§1.6, §1.8) |
 | `Changed files` | the check | a revision, or a confirmation (§8.2) |
 | `Rule check` | the check | making the command pass, or fixing the check line (§3.5) |
 | `Graph` | the check | the fix the line names (§8.2) |

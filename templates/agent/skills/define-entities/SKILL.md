@@ -59,7 +59,7 @@ An Interaction never `depends_on` another Interaction. An edge from a shipped no
 set_implementation_files({ node_id, add: ["src/billing/split/"], tests_add: ["tests/split.test.ts"] })
 ```
 
-Claims are files, folders ending in `/`, or globs. A claim owns nothing until the node is `in-progress`: start it before you write its code. Its reply lists `links_needed` when the claimed files import something the edges do not allow.
+Claims are files, folders ending in `/`, or globs. A claim owns nothing until the node is `in-progress`: start it before you write its code. Its reply lists `import_violations` when an import breaks the import rules, out of the claimed files or into them from other owners' files, each with the `link_nodes` call that fixes it or why no edge can.
 
 ## 5. Write the body
 

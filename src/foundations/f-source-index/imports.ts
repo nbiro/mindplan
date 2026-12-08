@@ -178,3 +178,19 @@ export function listResolvedImports(
   }
   return out;
 }
+
+/**
+ * The in-universe files that `source` imports when read as the text of `fromFile`: the imports of
+ * a copy of the file that is not the one on disk (an earlier commit's). Specifiers resolve against
+ * the files and the tsconfig on disk now.
+ */
+export function resolveImportsOfText(fromFile: string, source: string, root?: string): string[] {
+  const cwd = resolveProjectRoot(root);
+  const ts = loadTsconfigPaths(cwd);
+  const out = new Set<string>();
+  for (const specifier of lexImports(source)) {
+    const to = resolveImport(fromFile, specifier, cwd, ts);
+    if (to) out.add(to);
+  }
+  return [...out];
+}

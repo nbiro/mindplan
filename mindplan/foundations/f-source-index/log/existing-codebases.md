@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: Git listings accept output larger than a megabyte, so a repository with tens of thousands of files lists all of them, and one new helper resolves the imports of a file's text from another commit. What the probes and the import scanner return is unchanged.
+- Date: 2026-12-08T07:51:10.527Z

@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: Adds the existing-code suite, which drives the built server like the others, and lists it in the test script; the harness and the other suites behave as before.
+- Date: 2026-12-07T22:55:31.495Z

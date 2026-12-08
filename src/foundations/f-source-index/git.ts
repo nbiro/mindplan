@@ -15,7 +15,8 @@ export const MAP_REL = "mindplan/map.md";
 
 /** Runs git in `cwd` and returns its stdout; throws when git fails or is missing. */
 export function runGit(args: string[], cwd: string): string {
-  return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
+  // A repository with tens of thousands of files lists more than Node's default megabyte.
+  return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1024 * 1024 * 1024 });
 }
 
 /** Runs git in `cwd`: its stdout, or null when git fails or is missing. */

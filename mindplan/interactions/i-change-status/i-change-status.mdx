@@ -4,9 +4,9 @@ type: Interaction
 title: "Change a node's status"
 description: "Agent moves nodes along the build or Bug pipeline: one slot, an ordered batch, or a validated walk of a change; it ships, retires, and discards revisions or whole changes. A person undoes a mistaken ship with the CLI."
 state: stable
-shipped_at: 2026-12-07T15:43:56.313Z
+shipped_at: 2026-12-08T12:36:56.702Z
 created_at: 2026-10-31T11:58:03.397Z
-updated_at: 2026-12-07T15:43:56.313Z
+updated_at: 2026-12-08T12:36:56.702Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -17,6 +17,7 @@ depends_on:
 implements:
   - src/interactions/i-change-status/
 tests:
+  - src/foundations/f-test-harness/existing-code.test.mjs
   - src/foundations/f-test-harness/lifecycle.test.mjs
   - src/foundations/f-test-harness/revisions.test.mjs
 ---
@@ -25,7 +26,7 @@ tests:
 
 ## Purpose
 
-Moves Foundations, Interactions, Interfaces, and Bugs along their pipelines through the server's gates: one slot, an ordered batch, or a whole change at once. It is where a node or a revision ships, where a node is retired, and where a revision or a whole change is discarded. A person, not an agent, undoes a mistaken ship.
+Moves Foundations, Interactions, Interfaces, and Bugs along their pipelines through the server's gates: one slot, an ordered batch, or a whole change at once. It is where work ships, is retired, or is discarded. A person, not an agent, undoes a mistaken ship.
 
 ## Actor & Trigger
 
@@ -36,12 +37,13 @@ Moves Foundations, Interactions, Interfaces, and Bugs along their pipelines thro
 
 - **Statuses.** Build nodes: `draft`, `ready`, `in-progress`, `ship`, `cancelled`, `deprecated`, `discard`. Bugs: `open`, `triaged`, `fixing`, `resolved`, `wontfix`. A Capability's state and `stable` / `unstable` are computed, and setting them is Blocked.
 - **Which slot moves.** On a shipped node, `change` picks the open revision; with one open revision it may be omitted; several and no `change` is Blocked, listing them. `cancelled` and `deprecated` act on live. On an unshipped node, a `change` other than its own is Blocked, and so is any `change` on a Bug.
-- **Gates.** Each move passes the rules for its target before anything is written: links and text for `ready`; no file owned by someone else for `in-progress`; for `ship`, the text, claims present, import, exclusivity, and test-presence rules on the node's files, and the decision gate. A ship with no linked tests adds a warning.
+- **Gates.** Each move passes the rules for its target before anything is written: links and text for `ready`; no file owned by someone else for `in-progress`; for `ship`, the text, claims present, the import rule on imports into and out of the node's files, exclusivity, test presence, and the decision gate. A ship with no linked tests adds a warning.
 - **First ship.** Sets `shipped_at`, computes `stable` or `unstable`, clears the node's change id, drops the checklist section and the attributed list.
 - **Revision ship.** Writes the revision over live, writes the node's log entry (`revised` with the revision's `why`, or `linked` with the edges it changed), deletes the revision, and resets the node's other open revisions, listed in `reset`.
+- **After a ship** files that gained a shipped owner or left the disk leave the unmapped list, then named in `changed_files`.
 - **Retire.** `deprecated` and `cancelled` also delete every open revision of the node.
 - **After every move** stability and Capability states are recomputed; changed Capabilities are listed in `capabilities_recomputed`.
-- **Batch.** `revisions: [{ node_id, new_status, change? }]` is ordered Foundations, Interactions, Interfaces, then Bugs, and every item is tried on the graph as the earlier items left it. A blocked item stays put; the reply lists `results` per item, one `id: from -> to` line per move, and `partial` with `blocked_count` when only some moved. The same revision listed twice is Blocked; a batch where nothing moves is Blocked.
+- **Batch.** `revisions: [{ node_id, new_status, change? }]` is ordered Foundations, Interactions, Interfaces, then Bugs, and every item is tried on the graph as the earlier items left it. A blocked item stays put; the reply lists `results` per item, one `id: from -> to` line per move, and `partial` with `blocked_count` when only some moved. The same revision listed twice, or a batch where nothing moves, is Blocked.
 - **Scoped walk.** `scope` with `new_status` (`ready`, `in-progress`, or `ship`) walks each selected node through every step up to the target, Foundations first, then by `depends_on`:
   - `change` with `change`: every member of the change; `nodes` limits the walk to some of them.
   - `node_and_dependents` with `node_id`: the node and the nodes that depend on or expose it, transitively, including edges an open revision adds; plans are walked too.
@@ -49,13 +51,14 @@ Moves Foundations, Interactions, Interfaces, and Bugs along their pipelines thro
   - The whole walk is validated in memory first; a step that would be Blocked writes nothing. `skip_blocked: true` instead walks every node whose whole walk passes and lists the rest in `blocked` with the step and reason. Outside `change`, a node with several open revisions stays put and is listed in `needs_change_walk`.
 - **Dry run.** `dry_run: true` on any form returns the planned transitions and what would block, and writes nothing.
 - **Discard.** `discard` with `node_id` deletes one open revision of a shipped node with its decisions. With `scope: "change"` it deletes every open revision of the change and every never-shipped node carrying it, with their decisions, and lists files left on disk that no node claims any more. It is Blocked, writing nothing, while a node that stays has an edge to one that goes; the message names the `link_nodes` call that removes it.
-- **Hints.** A Blocked move to `ready`, `in-progress`, or `ship` of a slot that belongs to a change ends with the scoped call that moves the whole change. A Blocked reply that follows earlier writes names the files already written.
+- **Hints.** A Blocked move of a slot that belongs to a change ends with the scoped call that moves the whole change; a Blocked reply after earlier writes names the files written.
 - Every node a move writes passes the orientation gate.
 - **Force-unship.** Needs the exact confirmation `unship:<id>`. Refused unless the node is a shipped Foundation, Interaction, or Interface with no open revision and no shipped dependents, and the target (default `ready`) meets that state's link rules. It clears `shipped_at` and sets the target state.
 
 ## Acceptance Criteria
 
-- A move to `ship` of a node whose file breaks an import rule is Blocked, names the fix, and writes nothing
+- A move to `ship` of a node whose file breaks an import rule, or whose file another owner imports against the rules, is Blocked, names the fix, and writes nothing
+- Shipping a node that claims a listed unmapped file takes that file off the list
 - First ship sets `shipped_at` and `stable` (or `unstable` with an open Bug), and the shipped file has no checklist section and no change id
 - Shipping a revision replaces live's text, applies its edge, claim, and test deltas, adds one log entry, and removes the revision; the node's other revisions come back in `reset`
 - With two open revisions and no `change`, a move is Blocked naming both

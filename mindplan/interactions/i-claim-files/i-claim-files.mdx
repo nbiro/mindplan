@@ -2,11 +2,11 @@
 id: i-claim-files
 type: Interaction
 title: "Claim files"
-description: "Agent declares which files a node owns (add, remove, or replace; attributed files on a revision) and links the tests that verify it; a shipped node with no open revision may only grow its claims in a folder it dominates."
+description: "Agent declares which files a node owns (add, remove, or replace; attributed files on a revision) and links the tests that verify it; a shipped node with no open revision may only grow its claims in a folder it dominates. It also records a node's known import violations."
 state: stable
-shipped_at: 2026-12-07T15:43:56.491Z
+shipped_at: 2026-12-08T12:36:57.817Z
 created_at: 2026-10-31T11:58:03.719Z
-updated_at: 2026-12-07T15:43:56.491Z
+updated_at: 2026-12-08T12:36:57.817Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -16,6 +16,8 @@ depends_on:
   - f-tool-kit
 implements:
   - src/interactions/i-claim-files/
+tests:
+  - src/foundations/f-test-harness/existing-code.test.mjs
 ---
 
 # Claim files
@@ -26,19 +28,20 @@ Declares which repository files a node owns, so ownership, coverage, and the imp
 
 ## Actor & Trigger
 
-An agent calls `set_implementation_files` before writing a file the node does not claim yet, and to link or unlink the tests that verify a node.
+An agent calls `set_implementation_files` before writing a file the node does not claim yet, to link or unlink the tests that verify a node, and to record the import violations a node already had as known.
 
 ## Behavior
 
 - **Claims.** Entries are exact files, folders ending in `/`, or globs. `add` and `remove` change the list; `files` with `replace: true` replaces it whole and cannot be combined with `add` or `remove`; `files` without `replace` is Blocked. A `remove` entry that matches no stored entry is Blocked, naming the stored ones. A call with nothing to do is Blocked.
 - **Where claims go.** A node that has not shipped: its own list. A shipped node with an open revision: that revision (`change` picks one), held as a delta against live. A retired node: it may only shrink its list.
-- **In place on a shipped node.** With no open revision, only additive growth is written to live: every old entry is kept, and each new entry is an exact file or a folder entry in a folder the node dominates (it already claims a file directly in it, and no other node claims anything under it). Dropping an entry, adding a glob, claiming outside a dominated folder, or claiming a migration or schema file is Blocked and names `open_next`. The reply lists `added_in_place`.
+- **In place on a shipped node.** With no open revision, only additive growth is written to live: every old entry is kept, and each new entry is an exact file or a folder entry in a folder the node dominates (it already claims a file directly in it, and no other node claims anything under it). Dropping an entry, adding a glob, claiming outside a dominated folder, claiming a migration or schema file, or claiming a file on the unmapped list is Blocked and names `open_next`: code that predates the graph is mapped by a node whose text says what it does. The reply lists `added_in_place`.
 - **Exclusivity.** A claim on a file another owner already holds is Blocked, naming that owner, unless a revision of the same change releases it.
 - **Attributed files.** `attributed` lists exact files the slot adds in another node's claimed folder; that node keeps ownership. Each must be one exact file, not already claimed by this node, and covered by another active node's claim. A shipped node with no open revision cannot attribute files.
 - **Tests.** `tests_add` and `tests_remove` change the linked tests: files, folders, or globs. A link is evidence, not ownership. Without `change` the live list is written in place, also on a shipped node, and needs no revision; with `change` on a node with an open revision, that revision takes it as a delta. Linking tests never resets readiness.
 - **Change id.** On an unshipped node, `change` also sets the node's change id. On a shipped node with no open revision, `change` is Blocked and nothing is written.
 - **Readiness.** A changed claim list or attribution on a `ready` slot moves it back to `draft`, and the reply says so in `readiness_reset`.
-- **Reply.** The slot's resulting claim list (and a revision's delta), `import_violations` for claimed files that import a node with no edge, each with the `link_nodes` call that fixes it or why no edge can, `folder_claims` when one folder entry could replace several file entries, the linked tests when they changed, and `changed_files`.
+- **Known violations.** `known_violations: "record"`, alone in a call, rewrites the entries of the known-violations list that touch the slot's claimed files: it lists each of the slot's import violations that the base branch already has and drops the others. A node that has not shipped is judged as the owner it will be, so the ship that follows passes. The node's files are judged in every view that can read them, live and with each open change applied, so an entry some view still needs is never dropped; `change` is ignored. With no base branch to compare with, an import is listed only if the last commit listed it or one of its files had no shipped owner there. The reply's `known_violations` gives what it `recorded`, what it `refused` because the branch added the import, and the list's `total`.
+- **Reply.** The slot's resulting claim list (and a revision's delta), `import_violations` for imports that break the import rules, out of the claimed files and into them from other owners' files, each with the `link_nodes` call that fixes it or why no edge can, the importing node when the file is not the slot's, and `recordable` when the base branch already has the import; `folder_claims` when one folder entry could replace several file entries, the linked tests when they changed, and `changed_files`.
 - Only Foundations, Interactions, and Interfaces take claims. The node must pass the orientation gate.
 
 ## Acceptance Criteria
@@ -50,6 +53,10 @@ An agent calls `set_implementation_files` before writing a file the node does no
 - On that node, dropping an entry, adding a glob, claiming in a folder another node claims into, or claiming a migration file is Blocked and names `open_next`
 - On a node with an open revision, a claim change is stored on the revision as a delta and live is unchanged
 - Claiming a file that imports from an unlinked node returns the `link_nodes` call in `import_violations`
+- Claiming a file that another owner's file imports against the rules returns that import in `import_violations`, naming the importing node
+- On a shipped node with no open revision, claiming a listed unmapped file in a folder it dominates is Blocked and names `open_next`
+- `known_violations: "record"` lists an import the base branch already has, and a ship it blocked then passes; an import the branch added comes back in `refused`
+- `known_violations` together with a claim or test edit is Blocked
 - `tests_add` on a shipped node with no open revision writes the live list and opens nothing; a `ready` node stays `ready`
 - A claim change on a `ready` node returns `readiness_reset` and leaves it in `draft`
 - `change` on a shipped node with no open revision is Blocked and writes neither claims nor tests

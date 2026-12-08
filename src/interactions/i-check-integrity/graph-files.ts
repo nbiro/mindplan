@@ -18,6 +18,8 @@ import { VERSION_RELATIVE_PATH } from "../../foundations/f-territory-store/versi
 import { graphStatus } from "../../foundations/f-graph-migrations/status.js";
 import { CACHE_DIRNAME, repoRelative, withRoot } from "../../foundations/f-source-index/root-scope.js";
 import { MAP_REL, git } from "../../foundations/f-source-index/git.js";
+import { UNMAPPED_REL } from "../../foundations/f-baselines/unmapped.js";
+import { VIOLATIONS_REL } from "../../foundations/f-baselines/violations.js";
 
 const PREFIX = "Blocked: Graph:";
 /** Derived and machine-local folders under mindplan/: never scanned. */
@@ -81,9 +83,15 @@ function fileFailures(root: string, folders: NodeFolder[]): { markers: string[];
     if (bytes.includes(0)) continue; // binary attachment
     const line = conflictMarkerLine(text);
     if (line > 0) {
-      markers.push(
-        `${PREFIX} ${repoRelative(abs, root)}:${line} holds git conflict markers. Resolve the conflict in that file (keep one side or merge both), then commit.`
-      );
+      const rel = repoRelative(abs, root);
+      // The two lists are the server's to write (SPEC §1.8): a record call rewrites them clean.
+      const fix =
+        rel === UNMAPPED_REL
+          ? 'Rewrite it from the files as they stand with patch_project({ unmapped: "record" }), then commit.'
+          : rel === VIOLATIONS_REL
+            ? 'Both sides are still read. Rewrite it with set_implementation_files({ node_id, known_violations: "record" }) on a node whose files it lists, then commit.'
+            : "Resolve the conflict in that file (keep one side or merge both), then commit.";
+      markers.push(`${PREFIX} ${rel}:${line} holds git conflict markers. ${fix}`);
     }
   }
   const read = (file: string): string | undefined => {
