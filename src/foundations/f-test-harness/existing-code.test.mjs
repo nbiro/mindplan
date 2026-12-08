@@ -960,7 +960,7 @@ git(root, "checkout", "-q", "main");
 // Closing a known violation: the file two behaviors share moves, in one change, from the node that
 // owned it to a new Foundation both depend on. The walk moves the new node before the node whose
 // revision releases the file.
-for (const mode of ["one walk to ship", "a walk to in-progress, then a walk to ship"]) {
+for (const mode of ["one walk to ship", "a walk to in-progress, then a walk to ship", "one walk to ship with skip_blocked"]) {
   const p = tmpProject("existing-close", {
     files: {
       "src/a/a.ts": 'import { util } from "./util.js";\nexport const a = util;\n',
@@ -1002,13 +1002,15 @@ for (const mode of ["one walk to ship", "a walk to in-progress, then a walk to s
     why: "util has no behavior of its own.",
   });
 
-  const walk = { scope: "change", change: "share-util" };
-  if (mode !== "one walk to ship") {
+  const walk = { scope: "change", change: "share-util", ...(mode.endsWith("skip_blocked") ? { skip_blocked: true } : {}) };
+  // A whole walk's dry run answers `blocked: null`; one that skips what is blocked lists the blocked members.
+  const clear = (d) => d.blocked === null || (Array.isArray(d.blocked) && d.blocked.length === 0 && d.plan.length > 0);
+  if (mode.startsWith("a walk to in-progress")) {
     const dryStart = await t.call("update_node_status", { ...walk, new_status: "in-progress", dry_run: true });
     const started = await t.raw("update_node_status", { ...walk, new_status: "in-progress" });
     check(
       `moving a shared file to a new Foundation (${mode}): the walk to in-progress passes its dry run and its write`,
-      dryStart.blocked === null && !started.error,
+      clear(dryStart) && !started.error,
       JSON.stringify({ dry: dryStart.blocked, started: started.text.slice(0, 600) })
     );
   }
@@ -1016,7 +1018,7 @@ for (const mode of ["one walk to ship", "a walk to in-progress, then a walk to s
   const shipped = await t.raw("update_node_status", { ...walk, new_status: "ship" });
   check(
     `moving a shared file to a new Foundation (${mode}): the walk to ship passes its dry run and its write`,
-    dry.blocked === null && !shipped.error,
+    clear(dry) && !shipped.error && !shipped.json?.blocked,
     JSON.stringify({ dry: dry.blocked, shipped: shipped.text.slice(0, 600) })
   );
   check(
@@ -1038,6 +1040,30 @@ for (const mode of ["one walk to ship", "a walk to in-progress, then a walk to s
     `moving a shared file to a new Foundation (${mode}): recording again drops the entry, and the check counts no known violation`,
     dropped.known_violations?.total === 0 && lines(p, VIOLATIONS).length === 0 && end.ok === true && !end.info.some((i) => i.startsWith("violations:")),
     JSON.stringify({ dropped: dropped.known_violations, info: end.info, failures: end.failures })
+  );
+  await t.close();
+  rmTree(p);
+}
+
+// Before the first commit: the check answers, and only the working tree counts as changed.
+{
+  const p = tmpProject("existing-unborn", { git: false, files: { "src/a.ts": 'import { b } from "./b.js";\nexport const a = b;\n', "src/b.ts": "export const b = 1;\n" } });
+  git(p, "init", "-q", "-b", "main");
+  const t = await session(p);
+  await t.call("setup_project");
+  await t.call("get_project");
+  const before = await t.call("run_check");
+  check(
+    "in a repository with no commit yet the check reports the uncovered files and no git error",
+    before.ok === false && coverage(before).length === 2 && before.failures.length === 2,
+    fails(before)
+  );
+  await t.call("patch_project", { unmapped: "record" });
+  const after = await t.call("run_check");
+  check(
+    "there, recording makes the check pass, with the count and a line saying nothing was measured against a base commit",
+    after.ok === true && unmappedCount(after) === "2/2" && after.info.some((i) => i.includes("not measured against a base commit")),
+    JSON.stringify(after)
   );
   await t.close();
   rmTree(p);

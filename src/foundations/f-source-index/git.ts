@@ -376,9 +376,13 @@ export function resolveCheckBase(cwd: string, explicit?: string, configured?: st
   return { label: current || "HEAD", mergeBase: null };
 }
 
-/** Paths changed against `base` (commits since the merge base plus the working tree), project-relative. */
+/**
+ * Paths changed against `base` (commits since the merge base plus the working tree), project-relative.
+ * Before the first commit there is no commit to diff from: only the working tree counts.
+ */
 export function changedAgainstBase(cwd: string, base: CheckBase): string[] {
-  const dirty = collectDirtySrcPaths(cwd, base.mergeBase ?? "HEAD");
+  const born = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd) !== null;
+  const dirty = collectDirtySrcPaths(cwd, base.mergeBase ?? (born ? "HEAD" : undefined));
   return [...new Set([...dirty.commits, ...dirty.workingTree])].sort((a, b) => a.localeCompare(b));
 }
 

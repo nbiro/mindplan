@@ -626,7 +626,7 @@ Every rejection MUST be a tool error whose text begins `Blocked: <kind or reason
 |---|---|---|
 | 1 | **No ghost Interactions.** An Interaction has at least one `belongs_to` to a Capability and one `depends_on` to a Foundation. | moving to `ready` or `in-progress` |
 | 2 | **No ghost Interfaces.** An Interface has at least one `exposes` to an Interaction. | moving to `ready` or `in-progress` |
-| 3 | **Start.** No file the slot claims is owned by a shipped node or by another slot in progress, unless a revision of the same change that is being built, or starts in the same call, releases it (§1.4). A stale revision does not start. | moving to `in-progress` |
+| 3 | **Start.** No file the slot claims is owned by a shipped node or by another slot in progress, unless a revision of the same change that is being built, or that a scoped walk starts in the same call, releases it (§1.4). A stale revision does not start. | moving to `in-progress` |
 | 4 | **Completion Check.** The slot holds no open checklist item (§3.4). | `ship`; a Bug's `resolved` |
 | 5 | **Ship gate.** The text passes §3.3. The claim list is not empty and every entry exists. The check's import rule passes on imports out of the node's files and into them from other owners' files, and its exclusivity and test-presence rules pass on the node's files (§8.2). `depends_on` stays acyclic. A decision-worthy revision has a decision (§5.3). | `ship` |
 | 6 | **No ghost Bugs.** A Bug has at least one `affects` edge. | a Bug moving to `triaged` or `fixing` |
@@ -845,7 +845,7 @@ Otherwise: `Blocked: Changed files: "<id>" (<type>): <up to five paths> changed 
 2. from config `base` (§1.5), the listed branch whose merge base with `HEAD` is the most recent, a tie going to the first listed; the current branch itself is skipped;
 3. the repository's default branch (`main`, else `master`).
 
-A branch is read as the newer of its local and `origin/` copies. On a base branch itself, the check compares with the other configured bases; with none to compare with, only the working tree counts. Outside git, the Changed files rule is skipped with an info line.
+A branch is read as the newer of its local and `origin/` copies. On a base branch itself, the check compares with the other configured bases; with none to compare with, only the working tree counts, as it does before the repository's first commit. Outside git, the Changed files rule is skipped with an info line.
 
 **Output.** `run_check` returns `{ ok, base, failures, warnings, info, tests }`. The CLI prints `mindplan-mcp check: ok`, or one `Blocked: …` line per failure, then `Warning:` lines, then `Info:` lines, and exits `0` or `1`. Warnings and info never change `ok`.
 
@@ -1045,7 +1045,7 @@ Call it to move nodes along a pipeline, to ship, and to discard.
 | Form | Meaning |
 |---|---|
 | `node_id` + `new_status` (+ `change`) | One slot. |
-| `revisions: [{ node_id, new_status, change? }]` | A batch. The server orders Foundations, Interactions, Interfaces, then Bugs, and tries every item: a blocked item stays put and the rest move. The result carries `partial: true` and `blocked_count` when only some moved. |
+| `revisions: [{ node_id, new_status, change? }]` | A batch. The server orders Foundations, Interactions, Interfaces, then Bugs, and tries every item on its own, on the graph as the earlier items left it: a blocked item stays put and the rest move. The result carries `partial: true` and `blocked_count` when only some moved. |
 | `scope: "change"` + `change` + `new_status` | Every member of the change, each walked through every step up to the target (`ready`, `in-progress`, or `ship`), or all discarded (`discard`, §4.5). All or nothing, validated before the first write. `nodes: [...]` limits the walk to those members. `skip_blocked: true` walks every member whose whole walk passes and lists the rest in `blocked`. `dry_run: true` returns the plan and writes nothing. |
 | `scope: "all_open_updates"` + `new_status` | Every open update: each shipped node's only open revision and each unshipped `in-progress` node; plans are left alone. A node with several open revisions is listed in `needs_change_walk` instead. Same flags as `scope: "change"`. |
 | `scope: "node_and_dependents"` + `node_id` + `new_status` | The node and its open dependents (§2.4), walked together. Same flags. |

@@ -511,8 +511,8 @@ function simulateWalk(
 /**
  * One row of a plan, on `graph` in place. A ship gate reads the nodes in `moving` as what they
  * will be, and a start gate those in `starting`: every row of a walk that is validated whole; in a
- * walk that skips what is blocked, the rows that ship with this one at a ship and the row alone at
- * a start. The write reads the same nodes (`applyWalk`).
+ * walk that skips what is blocked, the rows that still walk, with this one. The write reads the
+ * same nodes (`applyWalk`).
  */
 function simulateRow(
   graph: MindPlanGraph,
@@ -583,9 +583,10 @@ function shareBatchAdvice(results: BatchResult[]): void {
 
 /**
  * `simulateRow` on `graph` in place, for a walk that skips what is blocked: a ship is judged with
- * the rows that ship with it visible (`walk`), as its write reads them, and a start alone. A row
- * touches only its own node and that node's outgoing edges, so a blocked row puts back those two
- * instead of the caller cloning the graph per row.
+ * the rows that ship with it visible (`walk`) and a start with the rows that still walk
+ * (`members`), as its write reads them. A batch's dry run passes neither: each item is judged
+ * alone, as the batch writes it. A row touches only its own node and that node's outgoing edges,
+ * so a blocked row puts back those two instead of the caller cloning the graph per row.
  */
 function trialRow(
   graph: MindPlanGraph,
@@ -594,12 +595,13 @@ function trialRow(
   now: string,
   decisionCtx: DecisionContext,
   warnings: Set<string>,
-  walk?: WalkClaims
+  walk?: WalkClaims,
+  members?: ReadonlySet<string>
 ): { step: string; reason: string } | null {
   const at = graph.nodes.findIndex((n) => n.id === row.node_id);
   const savedNode = at >= 0 ? structuredClone(graph.nodes[at]) : null;
   const savedEdges = graph.edges;
-  const stop = simulateRow(graph, root, row, now, decisionCtx, warnings, walk, walkMembers(walk, row.node_id), [row.node_id]);
+  const stop = simulateRow(graph, root, row, now, decisionCtx, warnings, walk, walkMembers(walk, row.node_id), startMembers(members, row.node_id));
   if (stop && savedNode) {
     graph.nodes[at] = savedNode;
     graph.edges = savedEdges;
@@ -607,18 +609,28 @@ function trialRow(
   return stop;
 }
 
+/**
+ * Validates a walk that skips what is blocked. Every row starts out as a member, read by the
+ * other rows' gates as what it will be. A pass tries each row; a member that did not walk leaves
+ * (and its claims leave `walk`), and the rows are tried again without it, until a pass keeps every
+ * member. That last pass judged each row with exactly the members the write keeps visible.
+ */
 function simulateSkippingBlocked(
   start: MindPlanGraph,
   plan: WalkPlan[],
   decisionCtx: DecisionContext
-): { walkable: WalkPlan[]; blocked: BlockedMember[]; warnings: string[]; walk: WalkClaims } {
+): { walkable: WalkPlan[]; blocked: BlockedMember[]; warnings: string[]; walk: WalkClaims; members: string[] } {
   const walk = walkClaims(start, plan);
+  const members = new Set(plan.map((row) => row.node_id));
   for (;;) {
-    const pass = skippingPass(start, plan, decisionCtx, walk);
+    const pass = skippingPass(start, plan, decisionCtx, walk, members);
     const walked = new Set(pass.walkable.map((row) => row.node_id));
-    const left = [...walk.keys()].filter((id) => !walked.has(id));
-    if (left.length === 0) return { ...pass, walk };
-    for (const id of left) walk.delete(id);
+    const left = [...members].filter((id) => !walked.has(id));
+    if (left.length === 0) return { ...pass, walk, members: [...members] };
+    for (const id of left) {
+      members.delete(id);
+      walk.delete(id);
+    }
   }
 }
 
@@ -626,7 +638,8 @@ function skippingPass(
   start: MindPlanGraph,
   plan: WalkPlan[],
   decisionCtx: DecisionContext,
-  walk: WalkClaims
+  walk: WalkClaims,
+  members: ReadonlySet<string>
 ): { walkable: WalkPlan[]; blocked: BlockedMember[]; warnings: string[] } {
   const graph = structuredClone(start);
   const root = projectRoot();
@@ -636,7 +649,7 @@ function skippingPass(
   const blockedRows: BlockedMember[] = [];
   for (const row of plan) {
     const rowWarnings = new Set<string>();
-    const stop = trialRow(graph, root, row, now, decisionCtx, rowWarnings, walk);
+    const stop = trialRow(graph, root, row, now, decisionCtx, rowWarnings, walk, members);
     if (stop) {
       blockedRows.push({ node_id: row.node_id, ...stop });
       continue;
@@ -683,7 +696,7 @@ function statusLine(row: Record<string, unknown>): string {
  * Writes a validated scoped walk, one step at a time, and returns its lines and changed files.
  * Each ship gate reads `walk`, the claims the validation judged the walk's nodes by, and each start
  * gate `starting`, the nodes the validation kept visible at a start: every row of a walk validated
- * whole, none for a walk that skips what is blocked (it judges each start alone).
+ * whole, and the rows that still walk in one that skips what is blocked.
  */
 function applyWalk(
   args: StatusArgs,
@@ -692,7 +705,7 @@ function applyWalk(
   simWarnings: string[],
   decisionCtx: DecisionContext,
   walk: WalkClaims,
-  starting?: string[]
+  starting: string[]
 ): Record<string, unknown> {
   gateWrite(graph, plan.map((row) => row.node_id), "update_node_status");
   const lines: string[] = [];
@@ -773,7 +786,7 @@ function walkSkippingBlocked(
     throw blocked(`no node of this walk can move; nothing was written.\n${reasons}`);
   }
   return {
-    ...applyWalk(args, graph, sim.walkable, sim.warnings, decisionCtx, sim.walk),
+    ...applyWalk(args, graph, sim.walkable, sim.warnings, decisionCtx, sim.walk, sim.members),
     ...(sim.blocked.length ? { blocked: sim.blocked } : {}),
   };
 }
@@ -1096,6 +1109,11 @@ function walkMembers(walk: WalkClaims | undefined, nodeId: string): string[] {
   return walk ? [...new Set([...walk.keys(), nodeId])] : [nodeId];
 }
 
+/** The nodes a start gate reads as what they will be: the node that starts and the rows of its walk; alone in a single move. */
+function startMembers(members: Iterable<string> | undefined, nodeId: string): string[] {
+  return members ? [...new Set([...members, nodeId])] : [nodeId];
+}
+
 function applyOneStatus(args: {
   node_id: string;
   new_status: string;
@@ -1105,7 +1123,7 @@ function applyOneStatus(args: {
   decisionCtx?: DecisionContext;
   /** A scoped walk's claims after it (`walkClaims`) for the ship gate; a single move has none. */
   walk?: WalkClaims;
-  /** The rows of a walk validated whole, read at a start gate as its validation read them; else the node alone. */
+  /** The rows of a scoped walk, read at a start gate as its validation read them; a single move has none. */
   starting?: string[];
 }): Record<string, unknown> {
   const { node_id, new_status } = args;
@@ -1128,7 +1146,7 @@ function applyOneStatus(args: {
     if (untested) warnings.push(untested);
   }
   if (new_status === "in-progress") {
-    const view = checkView(structuredClone(liveMoveGraph(graph, node)), args.starting ?? [node_id]);
+    const view = checkView(structuredClone(liveMoveGraph(graph, node)), startMembers(args.starting, node_id));
     const moved = view.nodes.find((n) => n.id === node_id);
     if (moved) moved.state = "in-progress";
     assertStartable(view, projectRoot(), node_id);
@@ -1196,11 +1214,11 @@ function applyRevisionStatus(
     if (untested) warnings.push(untested);
   }
   if (new_status === "in-progress") {
-    const view = checkView(structuredClone(graphUnder(graph, change)), args.starting ?? [node_id]);
+    const view = checkView(structuredClone(graphUnder(graph, change)), startMembers(args.starting, node_id));
     const moved = view.nodes.find((n) => n.id === node_id);
     const rev = moved && revisionFor(moved, change);
     if (rev) rev.state = "in-progress";
-    // A walk validated whole judged this start with its rows visible; a single move drops the node's other plans again.
+    // A scoped walk judged this start with its rows visible; a single move drops the node's other plans again.
     assertStartable(args.starting ? view : checkView(view), root, node_id, change);
   }
 
