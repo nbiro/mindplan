@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: Three suites gain cases for the reach walk, rules beside a change id, the rules-only gate message, and decision rewrites; the harness and how suites run are unchanged.
+- Date: 2026-12-09T11:56:40.814Z

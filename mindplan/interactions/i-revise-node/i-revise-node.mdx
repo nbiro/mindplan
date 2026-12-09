@@ -4,9 +4,9 @@ type: Interaction
 title: "Revise a shipped node"
 description: "An agent asks to reopen one or several shipped nodes of a change. The server refuses first, showing each node's dependents and recent changes, and opens draft revisions only when the agent retries with force and a reason."
 state: stable
-shipped_at: 2026-12-07T19:25:57.421Z
+shipped_at: 2026-12-09T12:01:28.742Z
 created_at: 2026-10-31T11:58:03.620Z
-updated_at: 2026-12-07T19:25:57.421Z
+updated_at: 2026-12-09T12:01:28.742Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -33,17 +33,17 @@ An agent calls `open_next` with a node id, or a list of up to 20 node ids, and a
 ## Behavior
 
 - **Validation comes first.** `change` is required, and a malformed change id or `change_ref` is Blocked. The project rules gate and the orientation gate apply to the node. The node must exist, be a Foundation, Interaction, or Interface, and be shipped (`stable` or `unstable`); anything else is Blocked, and a node that has not shipped is told to be edited directly. A revision of the same change that already has a `why` is Blocked; one opened by linking (edges only, no `why`) is accepted.
-- **The first call is refused.** Without `force`, or with `force` before this session received the refusal for that node and change, the call returns `Blocked: Reopen` and writes nothing. The message gives the number of active nodes that depend on the node directly or transitively, asks whether the change can be additive (a new node that `depends_on` it), points to the refactoring guidance, lists the node's change log entries newest first (or says none are recorded), and names the retry with `force: true` and `why`. The session remembers the refusal per root, node, and change.
+- **The first call is refused.** Without `force`, or with `force` before this session received the refusal for that node and change, the call returns `Blocked: Reopen` and writes nothing. The message gives the number of active nodes in the node's reach and how many of them depend on it directly, asks whether the change can be additive (a new node that `depends_on` it), points to the refactoring guidance, lists the node's change log entries newest first (or says none are recorded), and names the retry with `force: true` and `why`. The session remembers the refusal per root, node, and change.
 - **The forced retry opens it.** `why` is read as one line; empty or longer than 200 characters is Blocked.
   - With no revision of the change, a revision is written in `draft`: the given title and description or live's, live's body without rules or checklist, empty edge, claim, and test deltas, base hashes of live, the `why`, and the optional `change_ref`.
   - With a revision opened by linking, the `why` (and any given title, description, or `change_ref`) is recorded on it, which lifts its edges-only limit.
 - **Output:** `{ node_id, change, state: "draft", shape, changed_files }`, where `shape` marks each required section of the revision as `present`, `missing`, or `stub`.
-- **Several nodes of one change.** With `node_ids` instead of `node_id`, every node is validated as above before anything is refused or written, and any invalid node Blocks the whole call. The refusal gives the advice once, then each node's dependent count and change log, and names the retry with the same list. The session remembers the refusal for each node in the list. `force` opens them only when every node in the list was refused this session; otherwise the whole list is refused again. One `why` is recorded on every revision. If opening any of them fails, every revision the call already wrote is put back as it was (a new one removed, one opened by linking restored), and the call is Blocked naming the node that failed; the graph is left as it was before the call. A per-node title or description is Blocked with `node_ids`. Output: `{ node_ids, change, state: "draft", opened: [{ node_id, shape }], changed_files }`.
+- **Several nodes of one change.** With `node_ids` instead of `node_id`, every node is validated as above before anything is refused or written, and any invalid node Blocks the whole call. The refusal gives the advice once, then each node's two dependent counts and change log, and names the retry with the same list. The session remembers the refusal for each node in the list. `force` opens them only when every node in the list was refused this session; otherwise the whole list is refused again. One `why` is recorded on every revision. If opening any of them fails, every revision the call already wrote is put back as it was (a new one removed, one opened by linking restored), and the call is Blocked naming the node that failed; the graph is left as it was before the call. A per-node title or description is Blocked with `node_ids`. Output: `{ node_ids, change, state: "draft", opened: [{ node_id, shape }], changed_files }`.
 - With the gates switched off for the process (test fixtures), `force` is accepted on the first call.
 
 ## Acceptance Criteria
 
-- `open_next` on a shipped node without `force` returns `Blocked: Reopen` with the dependent count and the change log entries, and writes nothing.
+- `open_next` on a shipped node without `force` returns `Blocked: Reopen` with the reach count, the direct dependent count, and the change log entries, and writes nothing.
 - `force: true` on a first call for that node and change is refused the same way; after the refusal, the same call with `force: true` and a `why` opens the revision.
 - The opened revision is in `draft`, carries the `why`, and holds live's body without rules; live is unchanged.
 - `force` with no `why`, or with a `why` over 200 characters, is Blocked.

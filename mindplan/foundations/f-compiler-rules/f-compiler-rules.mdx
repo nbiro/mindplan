@@ -4,9 +4,9 @@ type: Foundation
 title: "Compiler rules"
 description: "Infra — the deterministic rules every transition and the check share: edge shapes, legal moves, ghost, shape and text gates, completion, start, ship, cancel, import and ownership rules, the decision gate, and computed states."
 state: stable
-shipped_at: 2026-12-08T12:36:55.538Z
+shipped_at: 2026-12-09T12:01:28.540Z
 created_at: 2026-07-15T18:51:13.232Z
-updated_at: 2026-12-08T12:36:55.538Z
+updated_at: 2026-12-09T12:01:28.540Z
 depends_on:
   - f-baselines
   - f-domain-model
@@ -43,10 +43,10 @@ Every refusal is an error that starts with `Blocked:` and names what tripped it 
 - **Plans are invisible.** The view the check and the gates judge drops the claims of nodes in `draft` or `ready` and every revision that is not being built, stale ones included; slots a call is moving are judged as what they will be. A revision is judged under its change: live plus that change's revisions.
 - **Imports.** The import matrix: Interactions import Foundations they reach through `depends_on`; Interfaces also the Interactions they expose; Foundations also the Interfaces they mount, and an Assembler the nodes that depend on it. Reach is transitive but stops at an Assembler. A file that looks like a test, linked to node A, may import A and A's direct dependents. Each violation carries its fix: the `link_nodes` call that makes it legal, or why no edge can. A listed known violation passes while the base branch's copy of the importing file has the import; an unlisted one older than the branch names the call that records it.
 - **Ownership and coverage.** Finds every file with more than one owner; for a file with none, names the probable owner and the calls that would claim it. Warns when one route family has several owners.
-- **Decision gate.** A slot is decision-worthy when it is a revision of a shipped Foundation, claims a new migration or schema file, is a revision of a shipped node with more dependents than the configured limit, or adds or removes a `depends_on` on a shipped node. It has a decision when one is recorded under its change since the change started, names the node, or sits in the revision. Missing: a `decision:` warning while building, `Blocked: Decision` at ship, naming the `record_decision` call.
+- **Decision gate.** A slot is decision-worthy when it is a revision of a shipped Foundation, claims a new migration or schema file, is a revision of a shipped node with more nodes in its reach than the configured limit, or adds or removes a `depends_on` on a shipped node. It has a decision when one is recorded under its change since the change started, names the node, or sits in the revision. Missing: a `decision:` warning while building, `Blocked: Decision` at ship, naming the `record_decision` call.
 - **Computed states.** A shipped node is `unstable` while an open Bug affects it, else `stable`. A Capability is `evolving`, `stable`, `incubation`, or `draft` from its shipped and still-building Interactions.
 - **Recovery.** Validates a force unship: the person's confirmation, a shipped node with no open revision and no shipped dependents, a pre-ship target state.
-- **Reach.** Transitive dependents through `depends_on` with distance; an Interaction's exposing Interfaces, Capabilities, and `leads_to` successors.
+- **Reach.** A node's dependents followed transitively with distance, never past a node reached only through `mounts`; an Interaction's exposing Interfaces, Capabilities, and `leads_to` successors.
 
 It writes nothing; verdicts depend only on the planning tree, the files on disk, git, and config.
 
@@ -61,3 +61,4 @@ It writes nothing; verdicts depend only on the planning tree, the files on disk,
 - A revision that adds a `depends_on` to a shipped node does not ship without a recorded decision.
 - Setting `stable` by hand is refused.
 - A node does not ship while another owner's file imports its file against the matrix.
+- An Interaction's reach stops at the Foundation that mounts its Interface.

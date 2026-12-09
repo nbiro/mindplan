@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.31.0 — fixes from agent feedback
+
+- **A node's reach no longer swallows the graph.** The dependents walk counts a node it reaches through `mounts` and does not go on from it, unless `depends_on` or `exposes` reaches that node too (SPEC §2.4). Before, in a graph whose Interactions depend on the Foundation that mounts their Interface, the walk went from an Interaction to its Interface, to that Foundation, and on to everything that depends on it, so every node reported nearly the whole graph. `get_blast_radius`, the `Blocked: Reopen` count, and the blast radius trigger of the decision gate all read this walk: in such a graph every reopened node was over the default `decisions.blast_radius` of 5 and needed a decision to ship.
+- **The Reopen refusal gives two counts.** `"<id>" is shipped and <N> node(s) depend on it, <D> directly`: the nodes in its reach and the ones with an edge to it.
+- **`rules` beside a `change` is accepted.** `patch_node_territory({ node_id, change, rules })` on a shipped node was refused with a message that did not list `rules`, unless a text field came with it. Rules and aliases are written to the live node, so a `change` beside them alone now names nothing to write.
+- **A `replace` that looks for rules text says where that text is.** Rules are not part of a body or a revision. When `find` is missing from the body and present in the node's rules, the refusal says so and names `rules`.
+- **The `rules` parameter says when it is written:** to the live node at once, also while a revision is open.
+- **`Blocked: Orientation` names the rules-only read.** The refusal named `orient_for_work({ node_id })`, which returns the whole node. It now names `orient_for_work({ node_ids, sections: ["rules"] })`, which returns the rules and nothing else. Every form that returns the rules still clears the gate.
+- **A decision can be rewritten while its change is open work.** `record_decision` with the `id` of a decision of the same node rewrites that record whole, where it sits, and returns `rewritten: true`, so a typo no longer needs a superseding record. This holds for a record in an open revision, beside a Foundation, Interaction, or Interface that has not shipped, and beside any other live file while the record's change id still names a change with an open revision or an unshipped node. Any other decision is never rewritten: the call is Blocked, says why the record is no longer open work, and names `supersedes`.
+- **The `define-entities` skill says what belongs in a Bug's Fix Checklist:** what can be checked before the fix is committed. A check that can only happen after a deploy is not an item.
+
+### Upgrade note
+
+- **No graph migration.** `MIGRATION_LEVEL` is unchanged. Restart the MCP server after upgrading the package.
+- **Blast radius counts can drop.** A revision that needed a decision only because of its dependents count may no longer need one.
+
 ## 0.30.0 — existing codebases
 
 - **Unmapped files.** `patch_project({ unmapped: "record" })` writes `mindplan/unmapped.txt`: every source file with no shipped owner that the base branch already had. A listed file needs no owner, so a repository that already has code passes Coverage on its first day. A file a branch adds can never be listed and still needs a node. A file leaves the list when a node that claims it ships, and a shipped node cannot take a listed file with an in-place claim. The reply shows where the code is (`by_folder`), what it could not list (`needs_owner`), and the folders the source universe leaves out (`outside_universe`).

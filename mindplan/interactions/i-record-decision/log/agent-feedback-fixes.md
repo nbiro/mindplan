@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Agent feedback: a decision can be rewritten by its id while the change that recorded it is open work; review fixes tie that to the record's change, not to the node's ship state.
+- Date: 2026-12-09T12:57:53.663Z

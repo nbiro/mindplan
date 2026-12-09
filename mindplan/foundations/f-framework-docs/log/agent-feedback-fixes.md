@@ -1,0 +1,3 @@
+- Kind: touched
+- Why: SPEC, changelog, the define-entities skill, and the version pins in the README and integration guides follow the 0.31.0 changes; what the docs Foundation provides is unchanged.
+- Date: 2026-12-09T11:56:40.743Z

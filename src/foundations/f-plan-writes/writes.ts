@@ -41,13 +41,13 @@ export function gateWrite(graph: MindPlanGraph | null, ids: string[], tool: stri
     const { id, gap } = gaps[0];
     throw new Error(
       `Blocked: Orientation: ${tool} acts on "${id}" before its rules reached you` +
-        `${gap === "rules_changed" ? " (they changed since)" : ""}. Call orient_for_work({ node_id: "${id}" }), read its rules, then retry.`
+        `${gap === "rules_changed" ? " (they changed since)" : ""}. Call orient_for_work({ node_ids: ["${id}"], sections: ["rules"] }), read its rules, then retry.`
     );
   }
   const list = gaps.map((g2) => `"${g2.id}"${g2.gap === "rules_changed" ? " (rules changed since)" : ""}`).join(", ");
   throw new Error(
     `Blocked: Orientation: ${tool} acts on nodes whose rules have not reached you: ${list}. ` +
-      `Call orient_for_work({ node_ids: [${gaps.map((g2) => `"${g2.id}"`).join(", ")}] }), read their rules, then retry.`
+      `Call orient_for_work({ node_ids: [${gaps.map((g2) => `"${g2.id}"`).join(", ")}], sections: ["rules"] }), read their rules, then retry.`
   );
 }
 

@@ -1,6 +1,6 @@
 /**
  * Revise a shipped node — owned by i-revise-node: `open_next` (SPEC §4.5). Reopening a shipped node
- * is refused first with the advice to add a node or refactor, the node's dependents count, and its
+ * is refused first with the advice to add a node or refactor, the node's dependents counts, and its
  * change log; a retry with `force: true` and a `why` opens the revision. A revision that linking
  * opened (edges only) gains its `why` the same way.
  */
@@ -12,14 +12,17 @@ import { openRevision, revisionFilePath, revisionRelativeFilePath, validateWhy, 
 import { readLog } from "../../foundations/f-territory-store/log.js";
 import { isInactiveNode, type MindPlanNode } from "../../foundations/f-domain-model/types.js";
 import { revisionFor } from "../../foundations/f-revision-model/index.js";
-import { blastRadiusDependents, blocked, findNode, validateOpenNext } from "../../foundations/f-compiler-rules/rules.js";
+import { blastRadiusDependents, blocked, dependentsOf, findNode, validateOpenNext } from "../../foundations/f-compiler-rules/rules.js";
 import { shapeReport } from "../../foundations/f-compiler-rules/shape.js";
 import { changedFiles, gateWrite, refreshPersistedMap } from "../../foundations/f-plan-writes/writes.js";
 import { recordReopenRefused, reopenRefusalSeen } from "../../foundations/f-orientation-ledger/ledger.js";
 
-/** How many nodes depend on `nodeId`, directly or transitively (active ones). */
-function dependentCount(nodeId: string): number {
-  return blastRadiusDependents(loadGraph(), nodeId).affected.filter(({ node }) => !isInactiveNode(node)).length;
+/** `N node(s) depend on it, D directly`: the active nodes in `nodeId`'s reach, and those with an edge to it. */
+function dependentsPhrase(nodeId: string): string {
+  const graph = loadGraph();
+  const reach = blastRadiusDependents(graph, nodeId).affected.filter(({ node }) => !isInactiveNode(node)).length;
+  const direct = dependentsOf(graph, nodeId).filter((node) => !isInactiveNode(node)).length;
+  return `${reach} node(s) depend on it, ${direct} directly`;
 }
 
 /** A node's change log as refusal lines, newest first, or the line saying there is none. */
@@ -33,7 +36,7 @@ function historyLines(node: { id: string; type: string }): string {
 /** The `Blocked: Reopen` text (SPEC §4.5). */
 function reopenRefusal(node: { id: string; type: string }, change: string): string {
   return (
-    `Blocked: Reopen: "${node.id}" is shipped and ${dependentCount(node.id)} node(s) depend on it. Before you reopen it:\n` +
+    `Blocked: Reopen: "${node.id}" is shipped and ${dependentsPhrase(node.id)}. Before you reopen it:\n` +
     `1. Can this be additive? A new node that depends_on "${node.id}" leaves it closed.\n` +
     `2. If it keeps being reopened for new features, refactor it first: split out the part that changes, or invert the dependency ` +
     `(get_spec({ topic: "refactoring" })).\n` +
@@ -46,7 +49,7 @@ function reopenRefusal(node: { id: string; type: string }, change: string): stri
 function batchReopenRefusal(nodes: { id: string; type: string }[], change: string): string {
   const ids = nodes.map((n) => `"${n.id}"`).join(", ");
   const each = nodes
-    .map((n) => `"${n.id}" (${dependentCount(n.id)} node(s) depend on it). Recent changes:\n${historyLines(n)}`)
+    .map((n) => `"${n.id}" (${dependentsPhrase(n.id)}). Recent changes:\n${historyLines(n)}`)
     .join("\n");
   return (
     `Blocked: Reopen: ${nodes.length} shipped nodes (${ids}). Before you reopen them:\n` +

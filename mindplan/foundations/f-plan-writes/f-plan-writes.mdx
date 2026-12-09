@@ -4,9 +4,9 @@ type: Foundation
 title: "Plan writes"
 description: "Infra — what every graph-write action shares: the Rules and Orientation gates, the Reopen limit on link-opened revisions, the compact write result (state, open revisions, changed_files, readiness reset), state sync, and the map refresh."
 state: stable
-shipped_at: 2026-12-07T15:43:55.857Z
+shipped_at: 2026-12-09T12:01:28.617Z
 created_at: 2026-10-31T11:57:22.450Z
-updated_at: 2026-12-07T15:43:55.857Z
+updated_at: 2026-12-09T12:01:28.617Z
 depends_on:
   - f-compiler-rules
   - f-graph-search
@@ -34,7 +34,7 @@ What it provides to the write actions:
 
 - **Project rules gate.** Before a gated write: `Blocked: Rules` unless the current project rules, read from the project brief and compared by version, reached this session.
 - **Project rules push.** The project rules to attach to a reply when the session lacks them or holds an older version, recorded as delivered.
-- **Orientation gate.** For the nodes a write acts on: `Blocked: Orientation` for every node that has rules of its own whose current text has not reached the session. With one such node the message names it and the `orient_for_work({ node_id })` call that clears it; with several, one message lists them all, marks those whose rules changed since delivery, and names `orient_for_work({ node_ids })`. Nodes without rules and unknown ids pass.
+- **Orientation gate.** For the nodes a write acts on: `Blocked: Orientation` for every node that has rules of its own whose current text has not reached the session. With one such node the message names it and the rules-only `orient_for_work` read that clears it; with several, one message lists them all, marks those whose rules changed since delivery, and names the same rules-only read for all of them. Any `orient_for_work` reply that carries a node's rules clears the gate for it; the message names the form that returns nothing else. Nodes without rules and unknown ids pass.
 - **Authors hold their own rules.** When a write sets a node's rules, the session that wrote them counts as having received them.
 - **Reopen limit on link-opened revisions.** A text or claim write to a revision that `link_nodes` opened, which has no `why`, is `Blocked: Reopen`, naming `open_next` and the retry with `force` and `why`.
 - **No revision of that change.** One `Blocked:` for a change id given on a shipped node that has no open revision of it: record a confirmation if behavior did not change, or `open_next` if it did.
@@ -53,6 +53,7 @@ What it guarantees:
 - A gated write in a session the project rules have not reached is `Blocked: Rules` naming `get_project`; after `get_project` it passes; after the rules change it is refused again.
 - A write on a node with rules, before `orient_for_work` delivered them, is `Blocked: Orientation` naming that node; a node with no rules is never refused.
 - A write that acts on several nodes whose rules have not reached the session gets one `Blocked: Orientation` listing every one of them.
+- The refusal names the rules-only read, and after that read the write passes.
 - After a session writes a node's rules, its next write on that node passes the orientation gate.
 - A text write to a revision opened by `link_nodes` is `Blocked: Reopen` until `open_next` with `force` and `why` gives it a reason.
 - A contract write to a `ready` slot returns `readiness_reset` and leaves the slot in `draft`; ticking a checklist item on a `ready` slot returns none.

@@ -44,7 +44,7 @@ const splitDir = "mindplan/interactions/i-split";
 // --- the refusal and force ---
 {
   const first = await s.blocked("open_next", { node_id: "i-split", change: "tips" });
-  check("open_next on a shipped node is Blocked: Reopen naming the dependents count", first.startsWith('Blocked: Reopen: "i-split" is shipped and 0 node(s) depend on it'), first);
+  check("open_next on a shipped node is Blocked: Reopen naming the dependents count", first.startsWith('Blocked: Reopen: "i-split" is shipped and 0 node(s) depend on it, 0 directly.'), first);
   check("the refusal gives the additive and refactor advice", first.includes("Can this be additive?") && first.includes('get_spec({ topic: "refactoring" })'), first);
   check("the refusal says there is no history yet", first.includes("none recorded yet"), first);
   check("the refusal names the retry with force and why", first.includes("force: true") && first.includes("why"), first);
@@ -80,7 +80,7 @@ const splitDir = "mindplan/interactions/i-split";
   const refusal = await s.blocked("open_next", { node_ids: both, change: "batch" });
   check(
     "open_next with node_ids is refused once, naming each node's dependents and history",
-    refusal.startsWith('Blocked: Reopen: 2 shipped nodes ("i-split", "f-db")') && refusal.includes('"f-db" (1 node(s) depend on it)') &&
+    refusal.startsWith('Blocked: Reopen: 2 shipped nodes ("i-split", "f-db")') && refusal.includes('"f-db" (1 node(s) depend on it, 1 directly)') &&
       refusal.split("Can this be additive?").length === 2 && refusal.includes("node_ids: [") && !exists(root, "mindplan/foundations/f-db/revisions"),
     refusal
   );
@@ -126,6 +126,15 @@ const splitDir = "mindplan/interactions/i-split";
   await s.call("patch_node_territory", { node_id: "i-split", change: "tips", section: "## Behavior", text: "The diner picks even or by item, and may add a tip." });
   await s.call("patch_node_territory", { node_id: "i-split", change: "even", section: "## Acceptance Criteria", text: "- Each payer pays only their share.\n- An even split rounds up to the cent." });
   check("a revision write leaves live alone", readFile(root, splitLive) === liveBefore);
+  // Rules are live-only: a change id beside them names nothing to write, and replace never sees them.
+  const ruled = await s.raw("patch_node_territory", { node_id: "i-split", change: "tips", rules: "- A share is never negative." });
+  check("rules beside a change id are written to live, not refused", !ruled.error && readFile(root, splitLive).includes("- A share is never negative."), ruled.text);
+  const inRules = await s.blocked("patch_node_territory", { node_id: "i-split", change: "tips", replace: { find: "A share is never negative.", with: "A share is positive." } });
+  check("a replace whose text is in the node's rules says so and names rules", inRules.includes("text not found") && inRules.includes('rules of "i-split"') && inRules.includes("rules })"), inRules);
+  const elsewhere = await s.blocked("patch_node_territory", { node_id: "i-split", change: "tips", replace: { find: "no such text anywhere", with: "x" } });
+  check("a replace that misses for another reason gets no rules hint", elsewhere.includes("text not found") && !elsewhere.includes("rules of"), elsewhere);
+  await s.call("patch_node_territory", { node_id: "i-split", rules: "" });
+  check("clearing the rules removes the section from live", !readFile(root, splitLive).includes("## Rules"));
   const reply = await s.call("orient_for_work", { node_id: "i-split", change: "tips" });
   check("orient_for_work with change reads the revision's body", reply.body.includes("may add a tip") && (reply.revisions ?? []).length === 2, JSON.stringify(reply).slice(0, 600));
   const noRev = await s.blocked("patch_node_territory", { node_id: "f-db", section: "## Contract", text: "Changed." });
@@ -259,8 +268,22 @@ const splitDir = "mindplan/interactions/i-split";
   const rec = await s.call("record_decision", { node_id: "f-db", change: "schema2", decision: "Tips live on the order row.", alternatives: ["A tips table (an extra join on every read)"], why: "Reads stay one row." });
   const recId = rec.id ?? rec.decision_id;
   check("a decision under an open revision's change is written in the revision folder", rec.changed_files.some((f) => f.includes("revisions/schema2/decisions/")), JSON.stringify(rec));
+  const again = await s.call("record_decision", { node_id: "f-db", change: "schema2", id: recId, decision: "Tips live on the order row, in cents.", alternatives: ["A tips table (an extra join on every read)"], why: "Reads stay one row." });
+  const schemaDecisions = "mindplan/foundations/f-db/revisions/schema2/decisions";
+  check(
+    "a decision whose change has not shipped is rewritten by its id, in the same file",
+    again.rewritten === true && again.id === recId && readFile(root, `${schemaDecisions}/${recId}.md`).includes("in cents") && fs.readdirSync(path.join(root, schemaDecisions)).length === 1,
+    JSON.stringify(again)
+  );
   await s.call("update_node_status", { node_id: "f-db", change: "schema2", new_status: "ship" });
   check("ship moves the revision's decisions to the node", exists(root, `mindplan/foundations/f-db/decisions/${recId}.md`) && !exists(root, "mindplan/foundations/f-db/revisions/schema2"), JSON.stringify(rec));
+  const shippedText = readFile(root, `mindplan/foundations/f-db/decisions/${recId}.md`);
+  const late = await s.blocked("record_decision", { node_id: "f-db", id: recId, decision: "Tips move to their own table.", alternatives: ["Stay on the row"], why: "Reports." });
+  check(
+    "a decision whose change has no open work left is not rewritten: the refusal names supersedes and the file is as it was",
+    late.startsWith("Blocked:") && late.includes('no longer open work (change "schema2" has no open revision') && late.includes(`supersedes: "${recId}"`) && readFile(root, `mindplan/foundations/f-db/decisions/${recId}.md`) === shippedText,
+    late
+  );
   const dbReply = await s.call("orient_for_work", { node_id: "f-db" });
   check("the node reply carries the node's own decision", (dbReply.decisions ?? []).some((d) => d.id === recId), JSON.stringify(dbReply.decisions));
   const splitReply = await s.call("orient_for_work", { node_id: "i-split" });
@@ -311,6 +334,43 @@ const splitDir = "mindplan/interactions/i-split";
   await ship(s, "i-split", "seat");
   const seat = readFile(root, `${splitDir}/log/seat.md`);
   check("a linked entry written over a touched one keeps the confirmation's note", seat.includes("- Kind: linked") && seat.includes("c-seat") && seat.includes("Moved a helper"), seat);
+}
+
+// --- a decision beside a live file is rewritten only while its change is open work ---
+{
+  const scope = { node_id: "c-ordering", id: "d-scope", alternatives: ["A Paying capability"], why: "One flow." };
+  await s.call("record_decision", { ...scope, decision: "Ordering covers paying." });
+  const untagged = await s.blocked("record_decision", { ...scope, decision: "Ordering covers tipping." });
+  check(
+    "a Capability's decision with no change id is not rewritten",
+    untagged.includes("no longer open work (it carries no change id)") && untagged.includes('supersedes: "d-scope"') &&
+      readFile(root, "mindplan/capabilities/c-ordering/decisions/d-scope.md").includes("covers paying"),
+    untagged
+  );
+
+  await reopen(s, "i-split", "notes", "Shares carry a note.");
+  const notes = { node_id: "f-db", change: "notes", id: "d-notes", alternatives: ["Rich text"], why: "Simple." };
+  const beside = await s.call("record_decision", { ...notes, decision: "Notes are text." });
+  check("a decision on a shipped node with no revision of the change lands beside live", beside.slot === "current" && beside.changed_files.includes("mindplan/foundations/f-db/decisions/d-notes.md"), JSON.stringify(beside));
+  const fixed = await s.call("record_decision", { ...notes, decision: "Notes are plain text." });
+  check(
+    "it is rewritten while that change still has an open revision",
+    fixed.rewritten === true && fixed.slot === "current" && readFile(root, "mindplan/foundations/f-db/decisions/d-notes.md").includes("plain text"),
+    JSON.stringify(fixed)
+  );
+  const untaggedFix = await s.call("record_decision", { ...notes, change: undefined, decision: "Notes are plain text only." });
+  check("a rewrite that gives no change keeps the record's change id", untaggedFix.rewritten === true && untaggedFix.decision.change === "notes", JSON.stringify(untaggedFix));
+  await s.call("update_node_status", { node_id: "i-split", change: "notes", new_status: "discard" });
+  const closed = await s.blocked("record_decision", { ...notes, decision: "Notes are rich text." });
+  check("and it is refused once the change has no open work left", closed.includes('no longer open work (change "notes" has no open revision') && closed.includes("supersedes"), closed);
+
+  await makeNode(s, { id: "f-notes", type: "Foundation", title: "Notes", description: "Stores the note of a share." });
+  const draft = { node_id: "f-notes", id: "d-note-store", alternatives: ["A column on orders"], why: "Notes outlive orders." };
+  await s.call("record_decision", { ...draft, decision: "Notes have their own tabel." });
+  const redraft = await s.call("record_decision", { ...draft, decision: "Notes have their own table." });
+  check("a decision on a node before its first ship is rewritten", redraft.rewritten === true && readFile(root, "mindplan/foundations/f-notes/decisions/d-note-store.md").includes("own table"), JSON.stringify(redraft));
+  const taken = await s.blocked("record_decision", { node_id: "f-db", id: "d-note-store", decision: "x", alternatives: ["y"], why: "z" });
+  check("another node's decision id is still refused as taken", taken.includes("already used by") && taken.includes("f-notes"), taken);
 }
 
 await s.close();

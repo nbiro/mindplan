@@ -141,6 +141,26 @@ function missingSections(node: MindPlanNode, change: string | undefined): Record
   };
 }
 
+/**
+ * Runs a text write; when a `replace` entry was not found in the body and its text is in the node's
+ * rules, the Blocked says where that text lives. Rules are not part of a body or a revision, so a
+ * replace never sees them.
+ */
+function withRulesHint<T>(node: MindPlanNode, replace: ReplaceSpec | ReplaceSpec[] | undefined, write: () => T): T {
+  try {
+    return write();
+  } catch (err) {
+    const rules = (node.rules ?? "").replace(/\r\n/g, "\n");
+    const specs = replace === undefined ? [] : Array.isArray(replace) ? replace : [replace];
+    const inRules = specs.some((s) => rules.includes(s.find.replace(/\r\n/g, "\n")));
+    if (!(err instanceof Error) || !inRules || !err.message.includes("text not found in territory body")) throw err;
+    throw new Error(
+      `${err.message} That text is in the rules of "${node.id}", which replace does not edit: ` +
+        `rewrite them with patch_node_territory({ node_id: "${node.id}", rules }).`
+    );
+  }
+}
+
 export function patchNodeTerritory(args: PatchTerritoryArgs): Record<string, unknown> {
   if (args.confirm) return confirmNodes(args);
   if (!args.node_id || args.node_ids?.length) throw blocked("patch_node_territory takes node_id (node_ids only with confirm).");
@@ -163,10 +183,13 @@ export function patchNodeTerritory(args: PatchTerritoryArgs): Record<string, unk
     if (isInactiveNode(node)) throw blocked(`"${node.id}" is ${node.state}; aliases cannot be set on a retired or closed node.`);
   }
 
-  const textWrite = hasAny(args, TEXT_KEYS) || args.change !== undefined || args.change_ref !== undefined;
+  const shipped = isPipelineNodeType(node.type) && isProductionState(node.state);
+  // On a shipped node a change id only picks the revision a text write lands in: beside rules or
+  // aliases alone it names nothing to write, and those go to live.
+  const liveOnly = shipped && (args.rules !== undefined || args.aliases !== undefined);
+  const textWrite = hasAny(args, TEXT_KEYS) || args.change_ref !== undefined || (args.change !== undefined && !liveOnly);
   let result: Record<string, unknown> = {};
   if (textWrite) {
-    const shipped = isPipelineNodeType(node.type) && isProductionState(node.state);
     if (args.reason === TEXT_REASON && shipped) {
       if (hasAny(args, ["role", "add_checklist_items", "toggle_checkboxes"]) || args.change !== undefined || args.change_ref !== undefined) {
         throw blocked(`reason "text" on shipped "${node.id}" writes wording only: title, description, body, section, and replace.`);
@@ -186,9 +209,9 @@ export function patchNodeTerritory(args: PatchTerritoryArgs): Record<string, unk
         );
       }
       assertRevisionTakesText(node, change, "patch_node_territory");
-      result = patchRevisionTerritory(graph, args, change);
+      result = withRulesHint(node, args.replace, () => patchRevisionTerritory(graph, args, change));
     } else {
-      result = writeNodeTerritory(graph, args);
+      result = withRulesHint(node, args.replace, () => writeNodeTerritory(graph, args));
     }
     files.push(...((result.changed_files as string[]) ?? []));
   }

@@ -108,6 +108,8 @@ What each section holds:
 
 A checklist (`## Atomic Ops`, `add_checklist_items`) is optional; tick items by `id` with `toggle_checkboxes`, and close one done differently with `note` or `not_applicable`, never by rewording it. Open items block `ship`.
 
+A Bug's Fix Checklist holds what can be checked before the fix is committed, because `resolved` needs every item closed. A check that can only happen later, such as a look at the deployed product, is not an item: say in the Bug's text how it will be verified, or close the item with a `note` naming what was checked instead.
+
 ## Common mistakes
 
 | Mistake | Instead |

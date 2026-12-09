@@ -2,11 +2,11 @@
 id: i-record-decision
 type: Interaction
 title: "Record a decision"
-description: "An agent records a design choice on the node it shapes: what was chosen, the alternatives that lost, and why. Records are append-only; a new one supersedes an old one."
+description: "An agent records a design choice on the node it shapes: what was chosen, the alternatives that lost, and why. A changed decision is a new record that supersedes the old one; while its change is still open work, a record is rewritten by its id instead."
 state: stable
-shipped_at: 2026-12-07T15:43:57.125Z
+shipped_at: 2026-12-09T12:57:53.657Z
 created_at: 2026-10-31T11:58:04.384Z
-updated_at: 2026-12-07T15:43:57.125Z
+updated_at: 2026-12-09T12:57:53.657Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -24,7 +24,7 @@ tests:
 
 ## Purpose
 
-Keeps the reason a design looks the way it does next to the node it shapes, so a later agent reads it before simplifying the design back into the problem it avoided. Records are never rewritten: a changed decision is a new record that supersedes the old one.
+Keeps the reason a design looks the way it does next to the node it shapes, so a later agent reads it before simplifying the design back into the problem it avoided. A changed decision is a new record that supersedes the old one, which stays as written. A record whose change is still open work is not history yet and may be rewritten instead.
 
 ## Actor & Trigger
 
@@ -41,15 +41,23 @@ An agent calls `record_decision` when it chooses between viable designs, or when
   - otherwise beside the live node. A `change` the node has no revision of only tags the record.
 - **Change tag:** the given `change`, else the revision's, else the node's own change id. The node's own change id is never written by this call.
 - **Id:** `d-` followed by a slug, unique across the graph (also against ids a `supersedes` still names). When omitted, it is generated from the decision's first words.
+- **Rewrite.** An `id` this node already holds on a record that is still open work rewrites that record whole, where it sits, with the call's fields and today's date; a call that gives no `change` keeps the record's change tag, and the output carries `rewritten`. A record is open work when it sits
+  - in an open revision of the node (a `change` naming another revision is Blocked naming the right one);
+  - beside a Foundation, Interaction, or Interface that has not shipped;
+  - beside any other node (a shipped one, a Capability) while its change tag still names a change with an open revision or an unshipped node, and it is dated since that change started.
+- Any other record of this node is not rewritten: the call is Blocked, says why the record is no longer open work (no change tag, a change with nothing open, or a record older than the change), and names `supersedes`. An id another node holds is Blocked as taken.
 - **Nodes:** other nodes the one decision shapes. Each must exist and must not be a Bug.
 - **Supersedes:** must name a recorded decision that is not already superseded and is held by this node or by a node listed in `nodes`. The old record stays as written and reads as `superseded`.
 - The record carries today's date (UTC).
 - Recording never changes a state and never resets readiness. The project rules gate and the orientation gate on the node apply.
-- **Output:** `{ node_id, slot, revision, decision, supersedes?, changed_files, state, revisions? }`, where `decision` is the stored record.
+- **Output:** `{ node_id, slot, revision, decision, supersedes?, rewritten?, changed_files, state, revisions? }`, where `decision` is the stored record.
 
 ## Acceptance Criteria
 
-- Each record is written once, as its own decision file, and the node reply lists it among the node's decisions.
+- Each record is its own decision file, and the node reply lists it among the node's decisions.
+- A call with the id of a record in the node's open revision rewrites that one file and reports `rewritten`; once the change has nothing open, the same call is Blocked naming `supersedes` and the file is unchanged.
+- A record beside a shipped node, tagged with a change another node still has an open revision of, is rewritten; after that revision is discarded it is not.
+- A Capability's record with no change tag is never rewritten; a record on a node before its first ship is.
 - On a shipped node with an open revision of the change, the record lands in that revision and moves to the node when the revision ships.
 - Superseding marks the old record superseded. Superseding an unknown, already superseded, or out-of-reach decision is Blocked, and so is a taken or malformed id.
 - A Bug is refused naming the nodes it affects; a cancelled or deprecated node is refused.

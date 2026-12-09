@@ -43,7 +43,7 @@ Node.js 22.13 or later.
    npm install -D mindplan-mcp
    ```
 
-   Other projects install nothing and use `npx -y mindplan-mcp@0.30` below.
+   Other projects install nothing and use `npx -y mindplan-mcp@0.31` below.
 
 2. **Register the MCP server.** In Claude Code, `claude mcp add mindplan -- npx mindplan-mcp`, or commit a `.mcp.json`:
 

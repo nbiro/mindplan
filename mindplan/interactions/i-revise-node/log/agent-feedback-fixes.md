@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Agent feedback: rules accepted beside a change id, the gate names the rules-only read, reach stops at a mounting Foundation, and an unshipped decision can be rewritten.
+- Date: 2026-12-09T12:01:28.751Z

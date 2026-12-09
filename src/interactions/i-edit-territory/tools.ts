@@ -51,7 +51,7 @@ export const TOOLS: ToolDef[] = [
         change: CHANGE_ARG,
         change_ref: CHANGE_REF,
         aliases: ALIASES,
-        rules: z.string().optional().describe("Replaces the node's ## Rules; \"\" clears them."),
+        rules: z.string().optional().describe("Replaces the node's ## Rules; \"\" clears them. Written to the live node at once, also while a revision is open: rules are not part of a revision."),
         reason: z.literal("text").optional().describe("A wording fix written in place on a shipped node."),
         confirm: z
           .object({ change: CHANGE_ID, note: z.string().min(1) })
