@@ -170,6 +170,26 @@ await ship(s, "if-app");
   check("get_spec serves a tool's entry by name", tool.text.includes("force"), JSON.stringify(tool).slice(0, 300));
 }
 
+// --- the reach stops at a node reached through mounts (SPEC §2.4) ---
+{
+  await makeNode(s, { id: "f-shell", type: "Foundation", role: "assembler", title: "App shell", description: "Composes the app into something that runs.", edges: [{ edge_type: "mounts", target_id: "if-app" }] });
+  await makeNode(s, { id: "i-pay", type: "Interaction", title: "Pay the bill", description: "A diner pays the whole bill.", edges: [{ edge_type: "belongs_to", target_id: "c-ordering" }, { edge_type: "depends_on", target_id: "f-shell" }] });
+  const ids = (r) => r.affected.map((a) => a.id);
+  const split = await s.call("get_blast_radius", { node_id: "i-split", detail: "full" });
+  check(
+    "the reach counts the Foundation that mounts an exposing Interface and does not go on to what depends on it",
+    ids(split).includes("if-app") && ids(split).includes("f-shell") && !ids(split).includes("i-pay"),
+    JSON.stringify(split.affected)
+  );
+  const shell = await s.call("get_blast_radius", { node_id: "f-shell", detail: "full" });
+  check("the mounting Foundation's own dependents are its reach", ids(shell).includes("i-pay") && !ids(shell).includes("i-split"), JSON.stringify(shell.affected));
+  await s.call("link_nodes", { source_id: "f-shell", target_id: "f-db", edge_type: "depends_on" });
+  const db = await s.call("get_blast_radius", { node_id: "f-db", detail: "full" });
+  check("a mounting Foundation that also depends on the focus is walked on from", ids(db).includes("f-shell") && ids(db).includes("i-pay"), JSON.stringify(db.affected));
+  const refusal = await s.blocked("open_next", { node_id: "i-split", change: "reach" });
+  check("the Reopen refusal gives the reach and the direct dependents", refusal.includes('"i-split" is shipped and 2 node(s) depend on it, 1 directly.'), refusal);
+}
+
 await s.close();
 rmTree(root);
 done("read-tools.test.mjs");

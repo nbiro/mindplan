@@ -666,7 +666,7 @@ export function validateOpenNext(node: MindPlanNode, change: string): void {
 
 export type DependentEntry = { node: MindPlanNode; distance: number };
 
-/** Transitive dependents (reverse depends_on, exposes, mounts; BFS) from a single seed. */
+/** Transitive dependents (reverse depends_on, exposes, mounts; BFS, not past a mounting node) from a single seed. */
 export function transitiveDependents(
   graph: MindPlanGraph,
   nodeId: string
@@ -684,13 +684,19 @@ export function blastRadiusDependents(
   };
 }
 
-/** Reverse BFS over dependent edges from one or more distance-0 seeds (seeds omitted from results). */
+/**
+ * Reverse BFS over dependent edges from one or more distance-0 seeds (seeds omitted from results).
+ * A node reached through `mounts` is a dependent, but the walk does not go on from it (SPEC §2.4):
+ * what depends on a mounting Foundation relies on that Foundation, not on the Interfaces it mounts.
+ * The same node reached through `depends_on` or `exposes` is walked on from as usual.
+ */
 function reverseDependsOnClosure(
   graph: MindPlanGraph,
   seeds: string[]
 ): DependentEntry[] {
   const result: DependentEntry[] = [];
   const seen = new Set<string>(seeds);
+  const walked = new Set<string>(seeds);
   const queue: { id: string; distance: number }[] = seeds.map((id) => ({
     id,
     distance: 0,
@@ -701,12 +707,15 @@ function reverseDependsOnClosure(
     for (const edge of graph.edges) {
       if (edge.target !== current || !DEPENDENT_EDGE_TYPES.has(edge.type)) continue;
       const sourceId = edge.source;
-      if (seen.has(sourceId)) continue;
-      seen.add(sourceId);
-      const node = findNode(graph, sourceId);
       const d = distance + 1;
-      result.push({ node, distance: d });
-      queue.push({ id: sourceId, distance: d });
+      if (!seen.has(sourceId)) {
+        seen.add(sourceId);
+        result.push({ node: findNode(graph, sourceId), distance: d });
+      }
+      if (edge.type !== "mounts" && !walked.has(sourceId)) {
+        walked.add(sourceId);
+        queue.push({ id: sourceId, distance: d });
+      }
     }
   }
 

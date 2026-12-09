@@ -4,9 +4,9 @@ type: Foundation
 title: "Territory store"
 description: "Infra — the only reader and writer of node files under the planning tree: node records, bodies, rules, checklists, claims, tests, aliases, open revisions, decision files, the change log, the project brief, and the version stamp."
 state: stable
-shipped_at: 2026-12-07T22:18:43.095Z
+shipped_at: 2026-12-09T12:01:28.485Z
 created_at: 2026-07-15T18:51:15.019Z
-updated_at: 2026-12-07T22:18:43.095Z
+updated_at: 2026-12-09T12:01:28.485Z
 depends_on:
   - f-domain-model
   - f-graph-cache
@@ -41,7 +41,7 @@ What it provides to its dependents:
 - **Revisions.** Opens a revision of a shipped node under a change in `draft`, from live's text without its rules, decisions, or checklist, with empty deltas (or the edge that linking adds) and a base hashing live. Writes its text, state, and deltas, stored trimmed against live; moving it to `ready` clears `live_changed`. Discards one revision with its decisions. After the server writes live, carries every open revision that live moved under back to `draft` and reports each with what moved.
 - **Ship.** A first ship rewrites the live record with its shipped state and `shipped_at`, drops the checklist, attributed files, and change id. A revision's ship writes the revision over live (its text, live's lists with its deltas applied), moves its decision files beside live, deletes its folder, and resets the node's other revisions; it reports whether the revision changed only edges. A stale revision does not ship. If any write fails, every file is put back.
 - **Removal.** Deletes the folder of a node that never shipped; refused for a shipped node, a Capability, or a Bug.
-- **Decisions.** One append-only file per decision, beside live or in a revision's folder; a file is never rewritten, and an id clash between folders is refused before anything moves.
+- **Decisions.** One file per decision, beside live or in a revision's folder. A new decision never overwrites a file; an existing one is replaced whole only on request. An id clash between folders is refused before anything moves.
 - **Change log.** One file per change that touched a shipped node, holding its kind (`revised`, `linked`, `touched`), reason, and date. Writing an entry for a change that has one replaces it, except that `revised` and `linked` are never replaced by `touched`, and a `linked` entry that replaces a `touched` one keeps its note after its own reason. The 10 newest entries by date are kept; older ones are deleted. Entries are read newest first. A change id that is not a slug, or an empty reason, is refused.
 - **Project brief.** Reads the product description and the project rules from the brief; a missing brief reads as empty. Writes either part, creating the brief when missing.
 - **Version stamp.** Reads and writes the stamp recording which package version, graph version, and migration level last set up the tree, and reports the running package's version.

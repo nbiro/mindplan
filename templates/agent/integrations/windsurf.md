@@ -10,4 +10,4 @@ Add in Windsurf Settings → MCP, or in the Windsurf MCP config file (reload Cas
 }
 ```
 
-Without a `package.json` that pins `mindplan-mcp` (`npm install -D mindplan-mcp`), use `"args": ["-y", "mindplan-mcp@0.30"]`. Then reload MCP servers and ask your agent to **set up MindPlan** ([what happens next](README.md)).
+Without a `package.json` that pins `mindplan-mcp` (`npm install -D mindplan-mcp`), use `"args": ["-y", "mindplan-mcp@0.31"]`. Then reload MCP servers and ask your agent to **set up MindPlan** ([what happens next](README.md)).

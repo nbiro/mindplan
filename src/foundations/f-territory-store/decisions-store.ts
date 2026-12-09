@@ -87,7 +87,7 @@ export function decisionFileNames(dir: string): string[] {
 
 /**
  * Writes `record` to `dir/<id>.md` (creating `dir`), with `formatDecisionFile`. Blocked when a
- * file of that id already exists there (decisions are never rewritten). Returns the absolute path
+ * file of that id already exists there (`rewriteDecisionFile` is the one rewrite). Returns the absolute path
  * written; callers report it repo-relative in `changed_files`.
  */
 export function appendDecisionFile(dir: string, record: DecisionRecord): string {
@@ -96,9 +96,23 @@ export function appendDecisionFile(dir: string, record: DecisionRecord): string 
   }
   const file = path.join(dir, decisionFileName(record.id));
   if (fs.existsSync(file)) {
-    throw new Error(`Blocked: decision "${record.id}" is already recorded (${file}); decisions are never rewritten.`);
+    throw new Error(`Blocked: decision "${record.id}" is already recorded (${file}).`);
   }
   fs.mkdirSync(dir, { recursive: true });
+  writeFileRetry(file, formatDecisionFile(record));
+  return file;
+}
+
+/**
+ * Rewrites `dir/<id>.md` with `record` (`formatDecisionFile`): the one rewrite a decision allows,
+ * while the change that recorded it has not shipped (the caller judges that). Blocked when no file
+ * of that id is there. Returns the absolute path written.
+ */
+export function rewriteDecisionFile(dir: string, record: DecisionRecord): string {
+  const file = path.join(dir, decisionFileName(record.id));
+  if (!fs.existsSync(file)) {
+    throw new Error(`Blocked: decision "${record.id}" has no file to rewrite (${file}).`);
+  }
   writeFileRetry(file, formatDecisionFile(record));
   return file;
 }

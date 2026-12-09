@@ -4,9 +4,9 @@ type: Interaction
 title: "Assess impact"
 description: "Agent asks what a change to a node, or a whole change, reaches: transitive dependents by type, Capabilities at risk, the most depended-on dependents, affected files by owner, the tests to run, and decision ids."
 state: stable
-shipped_at: 2026-12-07T15:43:56.116Z
+shipped_at: 2026-12-09T12:01:28.646Z
 created_at: 2026-10-31T11:58:04.548Z
-updated_at: 2026-12-07T15:43:56.116Z
+updated_at: 2026-12-09T12:01:28.646Z
 belongs_to:
   - j-territory-sdlc
 depends_on:
@@ -14,6 +14,8 @@ depends_on:
   - f-tool-kit
 implements:
   - src/interactions/i-assess-impact/
+tests:
+  - src/foundations/f-test-harness/read-tools.test.mjs
 ---
 
 # Assess impact
@@ -29,7 +31,7 @@ An agent calls `get_blast_radius` before changing a shipped node, while planning
 ## Behavior
 
 - **Input.** `node_id`, `change`, or both (that node's revision of that change); `detail` (`summary` by default, or `full`); `include_retired`. A call with neither `node_id` nor `change` is Blocked.
-- **Dependents.** The nodes that `depends_on` the focus, followed transitively, each with its hop distance. Retired nodes are left out unless `include_retired` is set.
+- **Dependents.** The focus's reach: the nodes with a `depends_on`, `exposes`, or `mounts` edge to it, followed transitively, each with its hop distance. The walk does not go on from a node reached through `mounts`, unless another edge kind reaches it too. Retired nodes are left out unless `include_retired` is set.
 - **Capabilities at risk.** The Capabilities that the dependent Interactions belong to.
 - **Affected files.** Grouped by owner, each owner marked by how it is reached: the focus itself, a dependent, an Interface that exposes the focus Interaction, or a node whose files import the focus's files. The claims of the focus's open revisions and the files a revision attributes count with the focus.
 - **Tests.** The linked tests of every owner in the affected files, expanded to the files on disk.
@@ -51,4 +53,5 @@ An agent calls `get_blast_radius` before changing a shipped node, while planning
 - An Interaction focus returns its exposing Interfaces, its Capabilities, and its `leads_to` successors
 - `get_blast_radius({ change })` lists `members`, `new_nodes`, and `revised`, merges the members' dependents without listing the members themselves, and keeps each dependent's smallest distance
 - A change with no members is Blocked; a call with neither `node_id` nor `change` is Blocked
+- A Foundation that mounts an Interface exposing the focus is listed, and the nodes that depend on that Foundation are not, unless they reach the focus another way
 - No file under the planning tree changes after any call

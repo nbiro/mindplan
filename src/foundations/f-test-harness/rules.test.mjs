@@ -67,7 +67,7 @@ await makeNode(a, {
   const gated = await c.blocked("patch_node_territory", { node_id: "f-db", section: "## Purpose", text: "One place for orders." });
   check(
     "a write on a node with rules is Blocked: Orientation naming orient_for_work",
-    gated.startsWith('Blocked: Orientation: patch_node_territory acts on "f-db" before its rules reached you') && gated.includes('orient_for_work({ node_id: "f-db" })'),
+    gated.startsWith('Blocked: Orientation: patch_node_territory acts on "f-db" before its rules reached you') && gated.includes('orient_for_work({ node_ids: ["f-db"], sections: ["rules"] })'),
     gated
   );
   const claim = await c.blocked("set_implementation_files", { node_id: "f-db", tests_add: ["src/db/"] });

@@ -112,7 +112,7 @@ A **Bug** records a defect on shipped work and has its own short pipeline.
 | **Confirmation** | A log entry saying a change touched a node's files and left its behavior as it was. | §3.7 |
 | **Contract** | What a Foundation provides to the nodes that depend on it and what it guarantees. Also the name of that section. | §3.1, §3.2 |
 | **Decision** | A recorded choice between viable designs, with the alternative that lost and why. | §3.8 |
-| **Dependents** | The active nodes with a `depends_on`, `exposes`, or `mounts` edge to a node. | §2.4 |
+| **Dependents** | The active nodes with a `depends_on`, `exposes`, or `mounts` edge to a node. Followed transitively, not past a node reached through `mounts`, they are its reach. | §2.4 |
 | **Edge** | A typed, directed link between two nodes: `belongs_to`, `depends_on`, `exposes`, `mounts`, `leads_to`, `affects`. | §2.4 |
 | **Foundation** | A node for shared substrate: code several nodes stand on that has no behavior of its own. It has one role. | §0.1, §2.1, §2.2 |
 | **Frontmatter** | The YAML block at the top of a node file: the node's record (identity, state, edges, claims). | §6.1 |
@@ -181,7 +181,7 @@ MindPlan prescribes only the planning tree. Interactions, Interfaces, and Founda
 - The planning root is `<MINDPLAN_ROOT>/mindplan`. `MINDPLAN_ROOT` names the project root; when unset, the server's working directory is used. A tool call MAY name another checkout with `root` (§9.1).
 - The subdirectory per type is fixed. Each node folder name MUST equal the node `id`, and its live file MUST be named `<id>.mdx`.
 - A shipped Foundation, Interaction, or Interface MAY hold several open **revisions**, one per change id, each in `revisions/<change>/` (§4.5). The folder exists only while that revision is open. Capabilities, Bugs, and nodes that have not shipped hold none.
-- `decisions/` holds one append-only file per decision record (§6.3), beside the live file or in a revision folder. A revision's decision files move to the node's `decisions/` when it ships.
+- `decisions/` holds one file per decision record (§6.3), beside the live file or in a revision folder. A revision's decision files move to the node's `decisions/` when it ships.
 - `log/` holds the node's change log (§3.7, §6.4). It is not part of the node record.
 - `map.md` is derived: the server rewrites it after graph mutations, `mindplan/.gitignore` lists it, and no tool reports it in `changed_files`. It is never graph authority.
 - The server MUST NOT create `mindplan/` at boot or on a gated call: `setup_project` creates it (§9.4). Once it exists, the server creates missing subdirectories on demand.
@@ -361,7 +361,7 @@ An edge is a directed triple `(source, target, type)`, stored on the source (§7
 
 Link validation: every other shape is `Blocked:`; no self-links; no duplicates; both ends exist; the `depends_on` graph stays acyclic, judged under the change being written (live with that change's deltas applied) and asserted again when a revision ships.
 
-Two terms used throughout (the glossary, §0.3, has the rest): a node is **active** unless it is `cancelled` or `deprecated`, or a Bug that is `resolved` or `wontfix`. A node's **dependents** are the active nodes with a `depends_on`, `exposes`, or `mounts` edge to it; `get_blast_radius` follows them transitively.
+Two terms used throughout (the glossary, §0.3, has the rest): a node is **active** unless it is `cancelled` or `deprecated`, or a Bug that is `resolved` or `wontfix`. A node's **dependents** are the active nodes with a `depends_on`, `exposes`, or `mounts` edge to it. Its **reach** is its dependents followed transitively, except that the walk does not go on from a node it reached through `mounts`: what depends on a mounting Foundation relies on that Foundation, not on the Interfaces it mounts. A node reached through `depends_on` or `exposes` as well is followed as usual. `get_blast_radius`, the Reopen refusal (§4.5), and the blast radius trigger (§5.3) count the reach.
 
 ---
 
@@ -470,10 +470,16 @@ Each Foundation, Interaction, and Interface keeps a **change log** beside its li
 
 ### 3.8 Decisions
 
-A node MAY carry **decision records**: why its design looks the way it does, so a later agent does not simplify it back into the problem it avoided. Each is one append-only file `decisions/<decision-id>.md` (§6.3), written only by `record_decision`.
+A node MAY carry **decision records**: why its design looks the way it does, so a later agent does not simplify it back into the problem it avoided. Each is one file `decisions/<decision-id>.md` (§6.3), written only by `record_decision`.
 
 - **Revision-bound.** On a shipped node with an open revision of the call's change, the file is written to that revision's `decisions/`; a ship moves it to the node's folder and a discard deletes it. Otherwise it is written beside the live file. Recording never changes state or readiness.
-- **Status is computed.** A decision is `superseded` while a decision held by a node that is not `cancelled` names it in `Supersedes`, and `active` otherwise. Changing a decision means recording a new one that supersedes it; the old one stays listable.
+- **Status is computed.** A decision is `superseded` while a decision held by a node that is not `cancelled` names it in `Supersedes`, and `active` otherwise. Changing a shipped decision means recording a new one that supersedes it; the old one stays listable.
+- **Rewritten only while it is open work.** A decision is not history yet while the change that recorded it is open: `record_decision` on its node with its `id` then rewrites the file whole, where it sits, with the call's fields and today's date (a call that gives no `change` keeps the record's), and the result says `rewritten`. A decision is open work when its file is
+  - in an open revision's `decisions/`;
+  - beside a Foundation, Interaction, or Interface that has not shipped;
+  - beside any other live file (a shipped node, a Capability), while the record's change id still names a change with a member (an open revision of it, or an unshipped node carrying it) and the record is dated on or after the day that change started.
+
+  Any other decision of the node is never rewritten: the call is `Blocked:`, says why the record is no longer open work, and names `supersedes`. An id held by another node is `Blocked:` as taken.
 - **Ids** are unique across the graph.
 - **No inheritance.** A node reply carries the node's own active decisions. Those of linked nodes are read from those nodes.
 - The decision gate (§5.3) reads them.
@@ -553,7 +559,7 @@ A Foundation, Interaction, or Interface keeps its `id` for life: there is no suc
 **Reopening is refused first.** `open_next({ node_id, change })` on a shipped node validates the call (the node is a shipped Foundation, Interaction, or Interface; `change` is given; the node has no open revision of that change, or only one opened by linking) and then, without `force`, opens nothing:
 
 ```
-Blocked: Reopen: "<id>" is shipped and <N> node(s) depend on it. Before you reopen it:
+Blocked: Reopen: "<id>" is shipped and <N> node(s) depend on it, <D> directly. Before you reopen it:
 1. Can this be additive? A new node that depends_on "<id>" leaves it closed.
 2. If it keeps being reopened for new features, refactor it first: split out the part that changes, or invert the dependency (get_spec({ topic: "refactoring" })).
 Recent changes to "<id>":
@@ -561,9 +567,9 @@ Recent changes to "<id>":
 If it must change, call open_next again with force: true and why.
 ```
 
-- The message lists the node's log entries, newest first (at most 10 are kept, §3.7), or says there are none. `<N>` counts the node's dependents (§2.4). It is the same whether the revision is being planned or built: planning is the best moment to choose an additive design.
+- The message lists the node's log entries, newest first (at most 10 are kept, §3.7), or says there are none. `<N>` counts the active nodes in the node's reach and `<D>` its dependents (§2.4). It is the same whether the revision is being planned or built: planning is the best moment to choose an additive design.
 - `open_next({ node_id, change, force: true, why })` opens the revision. `why` is one sentence, at most 200 characters, stored on the revision and logged when it ships. `force` is accepted only after this session received the refusal for that node and change; passed on a first call, it is refused the same way.
-- **Several nodes.** `open_next({ node_ids, change })` (up to 20, instead of `node_id`) validates every node before it refuses or writes anything. The refusal gives the advice once, then each node's dependents count and change log, and records the refusal for every node in the list. The retry with the same list, `force: true`, and one `why` opens a revision on each; if any node in the list was not refused in this session, the whole list is refused again. A per-node `title` or `description` is refused with `node_ids`. If opening any node of the list fails, the call puts back every revision it already wrote and is refused, so the graph is as it was.
+- **Several nodes.** `open_next({ node_ids, change })` (up to 20, instead of `node_id`) validates every node before it refuses or writes anything. The refusal gives the advice once, then each node's two dependents counts and change log, and records the refusal for every node in the list. The retry with the same list, `force: true`, and one `why` opens a revision on each; if any node in the list was not refused in this session, the whole list is refused again. A per-node `title` or `description` is refused with `node_ids`. If opening any node of the list fails, the call puts back every revision it already wrote and is refused, so the graph is as it was.
 - The tool description MUST say in one sentence that reopening a shipped node is the exception and a new node that depends on it is preferred.
 
 The server judges nothing here and counts nothing. It guarantees that the agent sees the advice and the node's history at the moment of choice.
@@ -645,7 +651,7 @@ MindPlan records decisions; it never makes or judges them. It asks for one only 
 |---|---|
 | Shared contract | it is a revision of a shipped Foundation |
 | Schema | its claims, or its attributed files, cover a migration or schema file (config `decisions.schema_files`) that the branch adds |
-| Blast radius | it is a revision of a shipped node with more active dependents (transitive, §2.4) than config `decisions.blast_radius` |
+| Blast radius | it is a revision of a shipped node with more active nodes in its reach (§2.4) than config `decisions.blast_radius` |
 | Edges | it is a revision of a shipped node that adds or removes a `depends_on` target |
 
 It **has a decision** when, on or after the day its change started (the earliest `opened_at`, or `created_at` for a node that has not shipped, among the change's members), an active node recorded a decision tagged with its change id or one that lists this node in `nodes`, or the slot holds a decision of its own.
@@ -749,7 +755,7 @@ Deltas are stored trimmed against live. The effective lists under the change are
 
 ### 6.3 Decision file (`decisions/<decision-id>.md`)
 
-One `### <id>` entry, LF line endings, a final newline. Append only: a file is never rewritten.
+One `### <id>` entry, LF line endings, a final newline. A file is rewritten only while the change that recorded it is open work (§3.8).
 
 ```md
 ### d-invoice-numbers-at-finalize
@@ -887,7 +893,7 @@ Three gates decide whether a tool runs. Each refusal names the call that clears 
 
 - **Version gate** (§1.3): `Blocked: Version` while the graph needs setup, migration, or a newer server.
 - **Project rules gate.** The server keeps, per session and per root, the `rules_version` of the project rules that reached the session. Every write tool except `setup_project` is `Blocked: Rules: <tool> acts before the project rules reached you in this session. Call get_project, read the rules, then retry.` until then, and again after the rules change. `get_project` delivers them; an `orient_for_work` reply carries `project_rules` when they have not reached the session or changed since, and that also counts as delivery.
-- **Orientation gate.** A write on a node that has rules of its own (§3.5) is `Blocked: Orientation: <tool> acts on "<id>" before its rules reached you. Call orient_for_work({ node_id: "<id>" }).` until an `orient_for_work` reply carried those rules at their current text. A node with no rules is never gated, and neither is `create_node`.
+- **Orientation gate.** A write on a node that has rules of its own (§3.5) is `Blocked: Orientation: <tool> acts on "<id>" before its rules reached you. Call orient_for_work({ node_ids: ["<id>"], sections: ["rules"] }), read its rules, then retry.` until an `orient_for_work` reply carried those rules at their current text. Any form of `orient_for_work` that returns the node's rules clears it; the refusal names the one that returns nothing else. A node with no rules is never gated, and neither is `create_node`.
 
 The session also remembers which `Blocked: Reopen` refusals it received (§4.5). This memory is per server process and per root, and the CLI has none. `MINDPLAN_ORIENT_GATE=off` turns the rules gate, the orientation gate, and the Reopen retry requirement off for one process (test fixtures).
 
@@ -963,7 +969,7 @@ Call it to find which nodes mention something, to get exact text for a `replace`
 Call it before changing a shipped node, and to learn which tests a change reaches.
 
 - **Input:** `node_id` or `change`; `detail` (`summary`, default, or `full`); `include_retired`.
-- **Output (`summary`):** `{ focus, counts: { by_type, files }, capabilities_at_risk, top_dependents, tests, decisions }`: the transitive dependents counted by type, the 10 that the most nodes depend on, the linked tests of everything reached, and decision ids. `full` adds every dependent with its hop distance and `affected_files` grouped by owner.
+- **Output (`summary`):** `{ focus, counts: { by_type, files }, capabilities_at_risk, top_dependents, tests, decisions }`: the nodes in the reach (§2.4) counted by type, the 10 that the most nodes depend on, the linked tests of everything reached, and decision ids. `full` adds every dependent with its hop distance and `affected_files` grouped by owner.
 - With `change` it merges the reach of the change's members and lists `new_nodes` and `revised`.
 
 #### `run_check`
@@ -995,13 +1001,13 @@ Call it to write a node's text, tick its checklist, set its rules, or confirm th
 | `replace` | `{ find, with, all? }`, or up to 50 of them applied in order: replaces exact text. `find` MUST be unique unless `all`. One failing entry writes nothing. |
 | `add_checklist_items` | Appends unticked items `{ text, id? }` (§3.4). |
 | `toggle_checkboxes` | Ticks or unticks items by `id` or exact text (`contains`), with `note` or `not_applicable`. |
-| `rules` | Replaces the node's `## Rules` section, on the live file; `""` clears it (§3.5). |
+| `rules` | Replaces the node's `## Rules` section, on the live file at once, also while a revision is open; `""` clears it (§3.5). A `change` beside `rules` or `aliases` alone is accepted and names nothing to write. |
 | `aliases` | Replaces the search aliases, on the live file. |
 | `reason: "text"` | A wording fix on a shipped node: writes title, description, or body text to live in place, whether or not a revision is open. It MUST NOT add, remove, or rename a `##` heading, and MUST NOT change the role. |
 | `confirm: { change, note }` | Records that the change touched the node's files and left its behavior as it was (§3.7). Takes `node_id` or `node_ids`. |
 
 - **Where text goes.** A node that has not shipped: its live file. A shipped node with an open revision: that revision (`change` picks one). A shipped node with none: only a text fix (`reason: "text"`) is written, in place; any other text write is `Blocked:` and names `open_next`, because changed behavior needs a revision (§3.1). A write to live is a live change for the node's open revisions (§4.5).
-- A body, section, or replacement MUST NOT contain a `## Rules` heading.
+- A body, section, or replacement MUST NOT contain a `## Rules` heading. A `replace` never sees the rules: when its `find` is not in the body and is in the node's rules, the refusal says so and names `rules`.
 - **Output:** `{ node_id, state, revisions?, toggled?, readiness_reset?, reset?, missing_sections?, missing_sections_note?, changed_files }`. A `body` or `replace` write that leaves the slot without a section its type requires (§3.2) is written and returns the missing headings in `missing_sections`, with a note naming the transitions that need them. A section that is present but empty is not listed, and a text fix on a shipped node returns neither field.
 
 #### `link_nodes`
@@ -1027,8 +1033,8 @@ Call it before writing a file the node does not yet claim, to link the tests tha
 Call it when you choose between viable designs, on the node the choice shapes.
 
 - **Input:** `node_id`, `decision`, `alternatives` (at least one), `why`; `consequences`, `id`, `change`, `nodes`, `supersedes`.
-- **Effect:** writes `decisions/<id>.md` (§3.8, §6.3). Never rewrites a file.
-- **Output:** `{ node_id, id, changed_files }`.
+- **Effect:** writes `decisions/<id>.md` (§3.8, §6.3). With the `id` of a decision of this node that is still open work (§3.8), rewrites that file; any other is superseded, never rewritten.
+- **Output:** `{ node_id, id, rewritten?, changed_files }`.
 
 #### `open_next`
 
@@ -1138,7 +1144,7 @@ With `stop_hook_active: true`, or without `mindplan/`, it prints nothing. Otherw
 |---|---|---|
 | `Version` | every gated tool, the check | `setup_project`, or the `mindplan-mcp` version the message names (§1.3) |
 | `Rules` | a write before the project rules reached the session | `get_project` (§9.2) |
-| `Orientation` | a write on a node that has rules, before they reached the session | `orient_for_work({ node_id })` (§9.2) |
+| `Orientation` | a write on a node that has rules, before they reached the session | `orient_for_work({ node_ids, sections: ["rules"] })` (§9.2) |
 | `Reopen` | `open_next` on a shipped node without an accepted `force` | an additive design, a refactor, or the retry with `force` and `why` (§4.5) |
 | `Minimum Territory Shape` | a move to `ready` or `ship` | writing the sections it lists; removing file paths; shortening the body (§3.3) |
 | `Completion Check` | `ship`, a Bug's `resolved` | ticking or annotating the open items (§3.4) |

@@ -239,7 +239,7 @@ function memberStart(n: MindPlanNode, change: string): { member: boolean; day?: 
  * still gets credit for a decision recorded earlier in the same change. Undefined (no bound) when
  * any member's start is unknown.
  */
-function changeStartDay(graph: MindPlanGraph, change: string): string | undefined {
+export function changeStartDay(graph: MindPlanGraph, change: string): string | undefined {
   let earliest: string | undefined;
   for (const n of graph.nodes) {
     const { member, day } = memberStart(n, change);

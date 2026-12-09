@@ -4,9 +4,9 @@ type: Interaction
 title: "Edit a node's territory"
 description: "Agent writes a node's text, checklist, rules, and aliases with patch_node_territory, fixes wording on a shipped node in place, or confirms that a change left shipped nodes' behavior as it was."
 state: stable
-shipped_at: 2026-12-07T22:18:43.135Z
+shipped_at: 2026-12-09T12:01:28.674Z
 created_at: 2026-10-31T11:58:03.545Z
-updated_at: 2026-12-07T22:18:43.135Z
+updated_at: 2026-12-09T12:01:28.674Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -41,7 +41,7 @@ Let an agent write a node's text, tick its checklist, set its rules and aliases,
 - `body` replaces the whole body; `section` + `text` rewrites one `##` section; `replace` (one `{ find, with, all? }` or up to 50 applied in order) replaces exact text, `find` unique unless `all`. One failing entry writes nothing. `body` cannot be combined with `section` or `replace`.
 - `add_checklist_items` appends unticked items `{ text, id? }`; `toggle_checkboxes` ticks or unticks items by `id` or exact text, optionally closing them with `note` or `not_applicable`.
 - `change` / `change_ref` set the change id of a node that has not shipped.
-- `rules` replaces the node's rules on the live file (`""` clears them); `aliases` replaces its search aliases on the live file. Neither needs a revision. A rule check line that is invalid is `Blocked:` and nothing is written. Writing rules records them as delivered to this session.
+- `rules` replaces the node's rules on the live file (`""` clears them); `aliases` replaces its search aliases on the live file. Neither needs a revision: both are written at once, also while a revision is open, and a `change` sent beside them alone is accepted and names nothing to write. A `replace` never sees the rules: when its `find` is missing from the body and present in the node's rules, the refusal says so and names `rules`. A rule check line that is invalid is `Blocked:` and nothing is written. Writing rules records them as delivered to this session.
 - No text may contain a `## Rules` or `## Decisions` heading.
 
 **Where text goes**
@@ -72,6 +72,8 @@ Let an agent write a node's text, tick its checklist, set its rules and aliases,
 - On a shipped node with one open revision, a `section` write lands in the revision and live is unchanged.
 - A contract write to a `ready` node returns `readiness_reset` and the node is `draft`; ticking a checkbox leaves it `ready`.
 - `rules` on a shipped node is written without a revision; `""` removes the section.
+- `rules` with a `change` on a shipped node that has that revision open is written to live and not refused.
+- A `replace` whose text is only in the node's rules is `Blocked:` saying the text is in the rules; one that misses for another reason carries no such hint.
 - `confirm` on two shipped nodes writes one log entry each; on a draft node it is `Blocked:`; combined with `body` it is `Blocked:`.
 - A text containing `## Rules` is `Blocked:`.
 - A `body` on a draft Foundation that has only a Behavior section is written, and the reply lists Purpose, Contract, and Acceptance Criteria in `missing_sections`; a `body` holding every required section returns no `missing_sections`. A `replace` that removes a required heading lists it, and so does a `body` write to an open revision of a shipped node.
