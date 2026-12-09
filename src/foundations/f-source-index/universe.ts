@@ -62,6 +62,8 @@ function git(args: string[], cwd: string): string | null {
       cwd,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
+      // A repository with tens of thousands of files lists more than Node's default megabyte.
+      maxBuffer: 1024 * 1024 * 1024,
     }).trim();
   } catch {
     return null;

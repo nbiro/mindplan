@@ -17,7 +17,7 @@ export const TOOLS: ToolDef[] = [
       kind: "write",
       title: "Edit the project brief or config",
       description:
-        "Call when the product summary, a standing rule for all work, or a setting changes. Writes mindplan/project.md (description, rules) and mindplan/config.json. A rule about one node belongs on that node instead.",
+        "Call when the product summary, a standing rule for all work, or a setting changes, and to record code that predates the graph as unmapped. Writes mindplan/project.md, mindplan/config.json, and mindplan/unmapped.txt. A rule about one node belongs on that node instead.",
       inputSchema: {
         description: z.string().optional().describe("Replaces the product description."),
         rules: z
@@ -37,6 +37,10 @@ export const TOOLS: ToolDef[] = [
             rule_checks: z.object({ commands: z.enum(["off", "local", "always"]).optional() }).optional(),
           })
           .optional(),
+        unmapped: z
+          .literal("record")
+          .optional()
+          .describe("Rewrites the list of source files no node describes yet: every file with no shipped owner that the base branch already had."),
       },
     },
     (args) => patchProject(args)

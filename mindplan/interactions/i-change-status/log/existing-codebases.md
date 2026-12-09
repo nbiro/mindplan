@@ -1,0 +1,3 @@
+- Kind: revised
+- Why: Repositories that had code before their graph: tolerate recorded unmapped files and known import violations, record them through existing tools, and judge imports both ways at ship.
+- Date: 2026-12-08T12:36:56.712Z

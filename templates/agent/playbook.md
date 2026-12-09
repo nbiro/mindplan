@@ -33,4 +33,5 @@ Edges: `belongs_to` (Interaction → Capability), `depends_on` (→ Foundation o
 - **Shipped node:** prefer a new node that depends on it; `get_blast_radius` shows its reach. `open_next` is refused once with the node's history; retry with `force: true` and `why` only if it must change.
 - **One piece of work, one `change` id**; `update_node_status({ scope: "change" })` moves its nodes together.
 - **Rules and decisions:** a node's rule via `patch_node_territory({ rules })`, a rule for all work via `patch_project`; a choice between viable designs via `record_decision`.
-- **Reference:** `get_spec({ topic: "skill:plan-project" })` (modeling, reopening, refactoring), `skill:define-entities` (writing nodes).
+- **Code older than the graph:** an unmapped file is source no node describes yet, and a known violation is an import that already broke the import rules; both are on lists that take no new code. Before you change what unmapped code does, map it: `get_spec({ topic: "skill:map-existing-code" })`.
+- **Reference:** `get_spec({ topic: "skill:plan-project" })` (modeling, reopening, refactoring), `skill:define-entities` (writing nodes), `skill:map-existing-code` (a repository that already has code).

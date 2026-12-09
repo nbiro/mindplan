@@ -6,7 +6,7 @@ description: "An agent creates the MindPlan graph in a repository that has none,
 state: stable
 shipped_at: 2026-12-07T21:11:01.035Z
 created_at: 2026-10-31T19:40:48.412Z
-updated_at: 2026-12-07T21:11:01.035Z
+updated_at: 2026-12-07T22:53:13.910Z
 belongs_to:
   - j-agent-onboarding
 depends_on:
@@ -51,7 +51,7 @@ An agent calls `setup_project({ ci?, install_hook? })` when the user asks to set
 - An existing config or brief is never overwritten.
 - **`ci: "github"`:** writes a GitHub workflow at the repository top that runs the check on pull requests, pinned to this package's major.minor version and run in the project folder. An existing workflow is kept and reported `installed: false`.
 - **`install_hook: true`:** merges the pre-tool-use hook (write guard and push guard) into the project's Claude Code settings, keeping every other key and hook and never adding it twice. Without it, `hook` says the hook is installed, offers it in a Claude Code project that lacks it, or is absent.
-- **Output:** `{ created, migrated?, changed_files, ci?, hook?, pointer, guide }`. It stays small enough to read in one reply on a large graph: when a migration touched many files, `changed_files` lists the files outside the planning tree and the planning tree as one folder entry, with the count of files changed in it. `pointer` is the text for the repository's pointer file. `guide` tells the agent to call `get_project` first; after a migration, to show the user what changed and the leftovers, refresh the pointer file, commit the migration on its own, and run the check; otherwise to wire the agent files, add the ignores, move standing rules into the brief with the user's approval, write the product description with the user, offer the plugin or hook and CI, and finish with `run_check`.
+- **Output:** `{ created, migrated?, changed_files, ci?, hook?, pointer, guide }`. It stays small enough to read in one reply on a large graph: when a migration touched many files, `changed_files` lists the files outside the planning tree and the planning tree as one folder entry, with the count of files changed in it. `pointer` is the text for the repository's pointer file. `guide` tells the agent to call `get_project` first; after a migration, to show the user what changed and the leftovers, refresh the pointer file, commit the migration on its own, and run the check; otherwise to wire the agent files, add the ignores, move standing rules into the brief with the user's approval, write the product description with the user, in a repository that already has code set the source universe and record that code as unmapped before mapping it, offer the plugin or hook and CI, and finish with `run_check`.
 - It never writes the agent instruction files, the pointer file, or the repository's ignore files.
 
 ## Acceptance Criteria

@@ -2,11 +2,11 @@
 id: i-check-integrity
 type: Interaction
 title: "Check integrity"
-description: "Agent, person, CI, or hook runs the one check: every source file has an owner, imports follow edges, claims and tests exist, and shipped code changed on the branch is recorded on its node."
+description: "Agent, person, CI, or hook runs the one check: every source file has an owner or is listed as unmapped, imports follow edges or are listed known violations, claims and tests exist, and shipped code changed on the branch is recorded on its node."
 state: stable
-shipped_at: 2026-12-07T21:11:00.979Z
+shipped_at: 2026-12-08T12:36:57.249Z
 created_at: 2026-07-20T18:53:01.570Z
-updated_at: 2026-12-07T21:11:00.979Z
+updated_at: 2026-12-08T12:36:57.249Z
 belongs_to:
   - j-territory-sdlc
 depends_on:
@@ -21,7 +21,9 @@ depends_on:
 implements:
   - src/interactions/i-check-integrity/
 tests:
+  - src/foundations/f-test-harness/check.test.mjs
   - src/foundations/f-test-harness/claude-plugin.test.mjs
+  - src/foundations/f-test-harness/existing-code.test.mjs
   - src/foundations/f-test-harness/worktree-root.test.mjs
 ---
 
@@ -29,7 +31,7 @@ tests:
 
 ## Purpose
 
-Runs the one check that holds the graph and the code together: every source file has an owner, imports follow edges, claims and linked tests exist, and shipped code changed on the branch is recorded on its node. The same check answers an agent, a person, CI, and the Claude Code hooks, and it has no modes, so a branch that passes one passes all of them.
+Runs the one check that holds the graph and the code together: every source file has an owner, imports follow edges, claims and linked tests exist, and shipped code changed on the branch is recorded on its node. The same check answers an agent, a person, CI, and the Claude Code hooks: it has no modes, so a branch that passes one passes all.
 
 ## Actor & Trigger
 
@@ -44,18 +46,18 @@ Runs the one check that holds the graph and the code together: every source file
 - **Failures**, each one `Blocked:` line that names its fix:
   - **Graph:** the graph does not load; a node id in two folders; one decision id in two files of a node; a revision file that does not parse; git conflict markers in a file of the planning tree; the generated map tracked by git.
   - **Exclusivity:** a file with more than one owner.
-  - **Coverage:** a source file with no owner that is shipped or being built. When only a plan claims it, the fix is to start that plan. Otherwise the line names the probable owner and its claim call; when no node has a file in that folder, it leads with creating a new node.
+  - **Coverage:** a source file outside the planning tree with no owner that is shipped or being built, unless it is on the unmapped list and the base branch accepts it. When only a plan claims it, the fix is to start that plan. Otherwise the line names the probable owner and its claim call (when no node has a file in that folder, it leads with creating a new node) and, for a file older than the branch, the call that records it as unmapped; past 20 such files, they are reported by folder.
   - **Presence:** a shipped node's claim missing on disk (unless a revision being built releases it), or a linked test that matches no file.
-  - **Leftovers:** a retired node still claims a file on disk that no active node owns.
-  - **Imports:** an import that breaks the import rules, ending with the `link_nodes` call that makes it legal, or why no edge can.
+  - **Leftovers:** a retired node still claims a file on disk that no active node owns and that is not unmapped.
+  - **Imports:** an import that breaks the import rules, ending with the `link_nodes` call that makes it legal, or why no edge can. A listed known violation older than the branch is no failure.
   - **Changed files:** a shipped node whose claimed files changed against the base while the node records nothing: no text fix, no revision being built, no new or changed log entry, and no changed Bug that affects it. The line names `open_next` and the confirmation call.
   - **Rule check:** a rule's command check fails or is invalid.
 - **Base.** The `base` argument; else the configured base branch whose merge base with the current commit is most recent; else the default branch. Changes are the commits since the merge base plus the working tree. Outside git the changed-files rule is skipped with an info line.
-- **Warnings** never change the result: a slot being built that is decision-worthy and has no decision; a slot being built with no linked tests; a route family with more than one owner.
-- **Info:** the base compared with; command checks skipped by config; the changed-files rule skipped.
+- **Warnings** never change the result: a slot being built that is decision-worthy and has no decision; a slot being built with no linked tests; a route family with more than one owner; unmapped files and files with a known violation that the branch changed; a listed violation the code no longer has.
+- **Info:** the base compared with; command checks skipped by config; the changed-files rule skipped; the counts of unmapped files and known violations.
 - **Output.** `run_check` returns `{ ok, base, failures, warnings, info, tests }`, where `tests` lists the linked tests of every node whose claimed files changed against the base. The CLI prints `mindplan-mcp check: ok` or the `Blocked:` lines, then `Warning:` and `Info:` lines, and exits 0 or 1.
-- **Stop hook.** On a second stop in a row, outside a graph, or when the branch changed nothing in the source universe or the planning tree, it says nothing. Otherwise a failing check sends the turn back once, with one lead sentence and up to 10 `Blocked:` lines, then the count of the rest. Changed files failures are left out: recording a change is a hand-off duty, so work still in progress is not sent back for it; the push guard and CI hold it. A check whose only failures are Changed files lets the turn end.
-- **Push guard.** A shell command that contains `git push` runs the check in the folder the push runs in: the folder a `git -C` names, else the folder a leading change of directory moves to, else the session's working folder; the project is the nearest folder at or above it with a graph, else the one above the session's working folder, and with none the guard says nothing. A failure denies the push with the same kind of reason; when the check cannot run, the push is allowed and the answer says the check did not run.
+- **Stop hook.** On a second stop in a row, outside a graph, or when the branch changed nothing in the source universe or the planning tree, it says nothing. Otherwise a failing check sends the turn back once, with one lead sentence and up to 10 `Blocked:` lines, then the count of the rest. Changed files failures are left out: recording a change is a hand-off duty that the push guard and CI hold.
+- **Push guard.** A shell command that contains `git push` runs the check where the push runs: the folder a `git -C` or a leading change of directory names, else the session's working folder, in the nearest project at or above it (else the session's own; with none the guard says nothing). A failure denies the push with the same kind of reason; when the check cannot run, the push is allowed and the answer says so.
 
 ## Acceptance Criteria
 
@@ -65,6 +67,8 @@ Runs the one check that holds the graph and the code together: every source file
 - An import from a node with no edge fails Imports and names the `link_nodes` call
 - Changing a shipped node's claimed file on a branch fails Changed files until the node gets a confirmation, a revision being built, or a text fix
 - A linked test that matches no file fails Presence
+- An unmapped file the base branch already listed passes Coverage; a listed file the branch added fails it
+- A listed known violation older than the branch passes Imports; one the branch added fails
 - A git conflict marker in a node file fails Graph naming the file and line
 - A graph that needs setup fails with `Blocked: Version` only
 - With `--base`, the reply's `base` names that branch

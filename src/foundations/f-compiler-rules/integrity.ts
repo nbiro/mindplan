@@ -26,7 +26,10 @@ import {
   type OtherClaims,
 } from "../f-source-index/dominance.js";
 import { applyDelta, openChanges, revisionFor } from "../f-revision-model/index.js";
-import { listResolvedImports } from "../f-source-index/imports.js";
+import { baseCommit } from "../f-baselines/base.js";
+import { knownViolations, type KnownViolations } from "../f-baselines/violations.js";
+import type { CheckBase } from "../f-source-index/git.js";
+import { listResolvedImports, type ResolvedImport } from "../f-source-index/imports.js";
 import {
   buildOwnershipIndex,
   claimantsOf,
@@ -77,7 +80,100 @@ export type ImportViolation = {
   advisory: boolean;
   /** The change whose open revision claims the file, when the owner claims it only through revisions. */
   change?: string;
+  /** True when the base commit already has this import, so it can be recorded as a known violation (SPEC §1.8). */
+  recordable?: boolean;
 };
+
+/** A listed import the scan met and did not report: an accepted known violation (SPEC §1.8). */
+export type KnownHit = { file: string; imports: string; from_owner: string; to_owner: string; from_type: string; to_type: string };
+
+/**
+ * What an import scan consults and collects about known violations: `known` is the list (null
+ * judges with no tolerance, undefined loads the project's), `hits` receives each tolerated import.
+ */
+export type ImportTolerance = { known?: KnownViolations | null; hits?: KnownHit[] };
+
+type ScanOptions = ImportTolerance & { releasedTargets?: boolean };
+
+/**
+ * The list for each root, measured against the default base commit, for the current synchronous
+ * call. A status walk runs its gates twice per member, and reading what the base commit's copies
+ * import costs time per listed file, so one reading serves the call. No gate writes the list.
+ */
+let knownByRoot: Map<string, KnownViolations> | null = null;
+
+/** The known-violations list as the import rule reads it for the checkout at `root` (SPEC §1.8). */
+export function loadKnownViolations(root: string, base?: CheckBase | null): KnownViolations {
+  if (base !== undefined) return knownViolations(baseCommit(root, base), root);
+  if (!knownByRoot) {
+    knownByRoot = new Map();
+    setImmediate(() => {
+      knownByRoot = null;
+    });
+  }
+  let hit = knownByRoot.get(root);
+  if (!hit) knownByRoot.set(root, (hit = knownViolations(baseCommit(root), root)));
+  return hit;
+}
+
+function toleranceOf(root: string, opts: ImportTolerance): KnownViolations | null {
+  return opts.known === undefined ? loadKnownViolations(root) : opts.known;
+}
+
+/**
+ * Resolved imports for the current synchronous call, by root and file. One status walk judges the
+ * same files for every member it ships, and each read lexes the file, so a result is reused until
+ * the event loop turns (as claim expansions are). Tool calls are synchronous and write no source.
+ */
+let importCache: Map<string, ResolvedImport[]> | null = null;
+
+function importsOf(file: string, root: string): ResolvedImport[] {
+  if (!importCache) {
+    importCache = new Map();
+    setImmediate(() => {
+      importCache = null;
+    });
+  }
+  const key = `${root}\0${file}`;
+  let hit = importCache.get(key);
+  if (!hit) importCache.set(key, (hit = listResolvedImports(file, root)));
+  return hit;
+}
+
+/**
+ * Says on each violation what the known-violations list says about it (SPEC §1.8): a listed one
+ * the base commit does not accept, and one it would accept, which then names the call that
+ * records it and is marked `recordable`.
+ */
+function withRecordHints(found: ImportViolation[], known: KnownViolations | null): ImportViolation[] {
+  if (!known || found.length === 0) return found;
+  known.prime(found.map((v) => v.file));
+  return found.map((v) => {
+    const refusal = known.refusal(v.file, v.imports);
+    if (known.listed(v.file, v.imports)) {
+      const why =
+        refusal === "unlisted"
+          ? "there is no base branch to compare with, and at the last commit this import was not listed and both files already had a shipped owner: record it from a branch of the base branch (set config base when that branch is not main or master)"
+          : `the branch added this import: only an import ${known.baseLabel || "the base branch"} already had can be listed`;
+      return { ...v, message: `${v.message} It is listed as a known violation, but ${why}.` };
+    }
+    if (refusal === "unlisted") {
+      return {
+        ...v,
+        message: `${v.message} It cannot be recorded as a known violation here: there is no base branch to compare with, and both files already had a shipped owner at the last commit (work on a branch of the base branch, and set config base when that branch is not main or master).`,
+      };
+    }
+    if (refusal !== null) return v;
+    const lead = known.measured
+      ? `It already exists on ${known.baseLabel}: change the model or the code, or record it as a known violation`
+      : "Change the model or the code, or record it as a known violation";
+    return {
+      ...v,
+      recordable: true,
+      message: `${v.message} ${lead}: set_implementation_files({ node_id: "${v.from_owner}", known_violations: "record" }).`,
+    };
+  });
+}
 
 /**
  * The change a per-node gate judges `node` under: `change` when given, else the change of the
@@ -157,6 +253,10 @@ function resolveImportRemedy(
       }
       return { fix: link("depends_on"), not_allowed: null };
     }
+    if ((to.type === "Interface" || to.type === "Interaction") && effectiveRole(from) === "assembler") {
+      // An Assembler may import the nodes that depend on it: the edge that makes it legal is theirs.
+      return { fix: { tool: "link_nodes", args: { source_id: to.id, target_id: from.id, edge_type: "depends_on" } }, not_allowed: null };
+    }
     if (to.type === "Interface") {
       return {
         fix: link("mounts"),
@@ -188,13 +288,13 @@ function scanFiles(
   owner: MindPlanNode,
   files: string[],
   selfFiles?: Set<string>,
-  opts: { releasedTargets?: boolean } = {}
+  opts: ScanOptions = {}
 ): ImportViolation[] {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const out: ImportViolation[] = [];
   for (const file of files) {
     if (!SOURCE_FILE.test(file)) continue;
-    for (const edge of listResolvedImports(file, root)) {
+    for (const edge of importsOf(file, root)) {
       if (selfFiles?.has(edge.to)) continue;
       let toOwnerId = exclusiveOwner(buckets, edge.to);
       let viaReleased = false;
@@ -206,6 +306,11 @@ function scanFiles(
       const to = byId.get(toOwnerId);
       if (!to) continue;
       if (importAllowed(owner, to, graph) || testImportAllowed(graph, buckets, file, to)) continue;
+      // An accepted known violation is not reported (SPEC §1.8).
+      if (opts.known?.tolerates(file, edge.to)) {
+        opts.hits?.push({ file, imports: edge.to, from_owner: owner.id, to_owner: to.id, from_type: owner.type, to_type: to.type });
+        continue;
+      }
       const remedy = resolveImportRemedy(owner, to, graph);
       const base =
         `imports: "${file}" (owner "${owner.id}") may not import "${edge.to}" (${describeTarget(to)}).`;
@@ -266,9 +371,127 @@ type OwnerView = { pass: RulePass; owner: MindPlanNode; advisory: boolean };
  * The import rule on one owner's files under one pass: the single scan both the check and the
  * per-transition gate run (`scanFiles` over the pass's graph and ownership).
  */
-function scanUnder(pass: RulePass, root: string, owner: MindPlanNode, files: string[], self?: Set<string>, releasedTargets = false): ImportViolation[] {
-  const found = scanFiles(pass.graph, pass.buckets, root, owner, files, self, { releasedTargets });
+function scanUnder(pass: RulePass, root: string, owner: MindPlanNode, files: string[], self?: Set<string>, opts: ScanOptions = {}): ImportViolation[] {
+  const found = scanFiles(pass.graph, pass.buckets, root, owner, files, self, opts);
   return pass.change === null ? found : found.map((v) => ({ ...v, change: pass.change! }));
+}
+
+/**
+ * Illegal imports into `targets` (the files of `node`) from the files other owners hold in this
+ * pass: the other half of the import rule on a node's files. A claim on a file that another
+ * node's file already imports can break that node's imports, so the claim reply and the ship gate
+ * judge both directions (SPEC §5.2 Rule 5).
+ */
+function scanIncoming(
+  graph: MindPlanGraph,
+  pass: RulePass,
+  root: string,
+  node: MindPlanNode,
+  targets: Set<string>,
+  opts: ScanOptions
+): ImportViolation[] {
+  if (targets.size === 0) return [];
+  const byId = new Map(pass.graph.nodes.map((n) => [n.id, n]));
+  const mayImport = importerFilter(targets, root);
+  // The check reports an import only when every view in which its owner claims the file finds it
+  // illegal (`findAllImportViolations`): another revision of the importer that is being built and
+  // makes the import legal clears it here too.
+  const otherViews = new Map<string, RulePass>();
+  const legalElsewhere = (ownerId: string, file: string): boolean => {
+    const original = graph.nodes.find((n) => n.id === ownerId);
+    for (const change of original ? openChanges(original) : []) {
+      if (change === pass.change) continue;
+      let view = otherViews.get(change);
+      if (!view) otherViews.set(change, (view = rulePass(graph, root, change)));
+      const owner = view.graph.nodes.find((n) => n.id === ownerId);
+      const target = view.graph.nodes.find((n) => n.id === node.id);
+      if (!owner || !target || !expandClaims(activeClaims(owner), root).includes(file)) continue;
+      if (importAllowed(owner, target, view.graph) || testImportAllowed(view.graph, view.buckets, file, target)) return true;
+    }
+    return false;
+  };
+  const out: ImportViolation[] = [];
+  const owned = [...new Set([...pass.buckets.live.keys(), ...pass.buckets.next.keys()])].sort((a, b) => a.localeCompare(b));
+  for (const file of owned) {
+    if (targets.has(file) || !SOURCE_FILE.test(file)) continue;
+    const ownerId = exclusiveOwner(pass.buckets, file);
+    if (!ownerId || ownerId === node.id) continue;
+    if (!mayImport(file)) continue;
+    if (!importsOf(file, root).some((edge) => targets.has(edge.to))) continue;
+    const owner = byId.get(ownerId);
+    if (!owner) continue;
+    const found = scanUnder(pass, root, owner, [file], undefined, opts).filter((v) => targets.has(v.imports));
+    if (found.length > 0 && !legalElsewhere(ownerId, file)) out.push(...found);
+  }
+  return out;
+}
+
+/** A specifier made of dots and slashes only (`.`, `..`, `../..`): how a folder's index file is imported without naming it. */
+const DOT_SPECIFIER = /['"]\.{1,2}(?:\/\.{1,2})*\/?['"]/;
+
+/**
+ * A cheap test for "this file cannot import any of `targets`", so the incoming scan lexes and
+ * resolves only the files that might: a specifier that reaches a file names that file (up to its
+ * first dot) or, for an index file, its folder or a path of dots. Reading a file's text is far
+ * cheaper than resolving its imports, and the scan runs over every owned file. With an exact
+ * tsconfig path alias a specifier can be any word, so then every file passes.
+ */
+function importerFilter(targets: Set<string>, root: string): (file: string) => boolean {
+  const everyFile = () => true;
+  try {
+    const raw = fs.readFileSync(path.join(root, "tsconfig.json"), "utf-8");
+    const cleaned = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const paths = (JSON.parse(cleaned) as { compilerOptions?: { paths?: Record<string, unknown> } }).compilerOptions?.paths;
+    if (paths && Object.keys(paths).some((alias) => !alias.includes("*"))) return everyFile;
+  } catch {
+    // No tsconfig, or one the import resolver cannot read either: no alias is in play.
+  }
+  const names = new Set<string>();
+  let indexTarget = false;
+  for (const target of targets) {
+    const parts = target.split("/");
+    const stem = parts[parts.length - 1].split(".")[0];
+    if (!stem) return everyFile;
+    if (stem !== "index") {
+      names.add(stem);
+      continue;
+    }
+    indexTarget = true;
+    names.add("index");
+    if (parts.length > 1) names.add(parts[parts.length - 2]);
+  }
+  const needles = [...names];
+  return (file) => {
+    const text = textOf(file, root);
+    if (text === null) return false;
+    return needles.some((needle) => text.includes(needle)) || (indexTarget && DOT_SPECIFIER.test(text));
+  };
+}
+
+/**
+ * File texts for the current synchronous call, by root and file (null: not readable). A status
+ * walk runs the incoming scan once per gate, and each scan tests every owned file.
+ */
+let textCache: Map<string, string | null> | null = null;
+
+function textOf(file: string, root: string): string | null {
+  if (!textCache) {
+    textCache = new Map();
+    setImmediate(() => {
+      textCache = null;
+    });
+  }
+  const key = `${root}\0${file}`;
+  let hit = textCache.get(key);
+  if (hit === undefined) {
+    try {
+      hit = fs.readFileSync(path.join(root, ...file.split("/")), "utf-8");
+    } catch {
+      hit = null;
+    }
+    textCache.set(key, hit);
+  }
+  return hit;
 }
 
 /**
@@ -285,8 +508,11 @@ export function findAllImportViolations(
   graph: MindPlanGraph,
   _buckets: OwnershipBuckets,
   root: string,
-  universe: string[] = listUniverseFiles(root)
+  universe: string[] = listUniverseFiles(root),
+  tolerance: ImportTolerance = {}
 ): ImportViolation[] {
+  const known = toleranceOf(root, tolerance);
+  const scan: ScanOptions = { releasedTargets: true, known, hits: tolerance.hits };
   const live = rulePass(graph, root, null);
   const passes = new Map<string, RulePass>();
   const passFor = (change: string): RulePass => {
@@ -327,12 +553,12 @@ export function findAllImportViolations(
     }
     for (const ownerViews of views.values()) {
       const found = ownerViews.map((v) =>
-        scanUnder(v.pass, root, v.owner, [file], undefined, true).map((x) => ({ ...x, advisory: x.advisory || v.advisory }))
+        scanUnder(v.pass, root, v.owner, [file], undefined, scan).map((x) => ({ ...x, advisory: x.advisory || v.advisory }))
       );
       for (const v of pickEveryView(found)) out.push(v);
     }
   }
-  return out;
+  return withRecordHints(out, known);
 }
 
 /**
@@ -580,21 +806,28 @@ export function routeFamilySplits(
 }
 
 /**
- * Illegal imports of the files `claimed` by `node` (claim entries; directories end in `/`).
- * Used when files are claimed, so a missing edge is reported with its link_nodes call. With
- * `change`, the claim is judged under `revisionGraph(graph, change)` (the node's revision of it).
+ * Illegal imports of the files `claimed` by `node` (claim entries; directories end in `/`), out
+ * of them and into them from other owners' files. Used when files are claimed, so a missing edge
+ * is reported with its link_nodes call, and a claim on a file another node already imports shows
+ * what it would break. With `change`, the claim is judged under `revisionGraph(graph, change)`
+ * (the node's revision of it). Plans count as owners here: a claim is judged on what it will be.
  */
 export function findImportViolationsForClaim(
   graph: MindPlanGraph,
   root: string,
   node: MindPlanNode,
   claimed: string[],
-  change?: string
+  change?: string,
+  tolerance: ImportTolerance = {}
 ): ImportViolation[] {
   if (!isPipelineNodeType(node.type)) return [];
   const pass = change === undefined ? { change: null, graph, buckets: buildOwnershipIndex(graph, root) } : rulePass(graph, root, change);
   const files = expandClaims(claimed, root);
-  return scanUnder(pass, root, inGraph(pass.graph, node), files, new Set(files));
+  const self = new Set(files);
+  const owner = inGraph(pass.graph, node);
+  const known = toleranceOf(root, tolerance);
+  const scan: ScanOptions = { known, hits: tolerance.hits };
+  return withRecordHints([...scanUnder(pass, root, owner, files, self, scan), ...scanIncoming(graph, pass, root, owner, self, scan)], known);
 }
 
 /**
@@ -606,14 +839,31 @@ export function findImportViolationsForNode(
   graph: MindPlanGraph,
   root: string,
   node: MindPlanNode,
-  change?: string
+  change?: string,
+  options: ImportTolerance & { incoming?: boolean } = {}
 ): ImportViolation[] {
   if (!isPipelineNodeType(node.type)) return [];
   const c = gateChange(node, change);
   const pass = c === null ? livePassFor(graph, root, node) : rulePass(graph, root, c);
   const owner = inGraph(pass.graph, node);
   const files = expandClaims(activeClaims(owner), root);
-  return scanUnder(pass, root, owner, files, new Set(files));
+  const self = new Set(files);
+  const known = toleranceOf(root, options);
+  const scan: ScanOptions = { known, hits: options.hits };
+  const found = scanUnder(pass, root, owner, files, self, scan);
+  // The ship gate also judges what other owners' files import from this node's files.
+  if (options.incoming) found.push(...scanIncoming(graph, pass, root, owner, self, scan));
+  return withRecordHints(found, known);
+}
+
+/** Every file a shipped, non-retired node claims live: such a file is no longer unmapped (SPEC §1.8). */
+export function shippedOwnedFiles(graph: MindPlanGraph, root: string): Set<string> {
+  const out = new Set<string>();
+  for (const n of graph.nodes) {
+    if (!isPipelineNodeType(n.type) || !n.shipped_at || isInactiveNode(n)) continue;
+    for (const f of expandClaims(n.implements, root)) out.add(f);
+  }
+  return out;
 }
 
 /** Two nodes claiming one file in one view; `change` is the view's (null for live). */
@@ -828,7 +1078,8 @@ export function changeMemberViolations(
       if (!pass) passes.set(key, (pass = c === null ? livePassFor(graph, root, node) : rulePass(graph, root, c)));
       const owner = inGraph(pass.graph, node);
       const files = expandClaims(activeClaims(owner), root);
-      imports = scanUnder(pass, root, owner, files, new Set(files));
+      const known = loadKnownViolations(root);
+      imports = withRecordHints(scanUnder(pass, root, owner, files, new Set(files), { known }), known);
     }
     const view = c ?? preShipChange(node);
     let pairs = conflicts.get(view);
@@ -901,7 +1152,8 @@ export function assertCheckCleanForNode(
     }
   }
   const problems = [
-    ...findImportViolationsForNode(graph, root, node, c ?? undefined).map((v) => v.message),
+    // At ship the import rule is judged in both directions (SPEC §5.2 Rule 5).
+    ...findImportViolationsForNode(graph, root, node, c ?? undefined, { incoming: targetLabel === "ship" }).map((v) => v.message),
     ...ownership,
     ...missingTestMessages(view, root),
   ];
@@ -994,14 +1246,27 @@ export function exclusivityConflicts(view: MindPlanGraph, root: string): { file:
   return out;
 }
 
+/** True when the slot that starts (the node, or its revision of `change`) holds this claim of its node. */
+function claimedBySlot(c: FileClaimant, change: string | null): boolean {
+  if (change === null) return true;
+  return c.shipped ? !c.releasedBy.has(change) : c.change === change;
+}
+
 /**
  * Start (SPEC §5.2 Rule 3): moving `nodeId` (its revision of `change`, or the node) to
  * `in-progress` must not claim a file a shipped node or another slot being built owns, unless a
  * revision of the same change that is being built, or starts in the same call, releases it.
+ * Only a file the starting slot claims counts: a revision does not claim what it releases, so the
+ * revision that hands a file to a node an earlier step of the same walk shipped still starts.
  * `view` is `checkView(graph, [the ids the call moves])` with the slot already in progress.
  */
-export function assertStartable(view: MindPlanGraph, root: string, nodeId: string): void {
-  const clashes = exclusivityConflicts(view, root).filter((c) => c.owners.includes(nodeId));
+export function assertStartable(view: MindPlanGraph, root: string, nodeId: string, change: string | null = null): void {
+  const clashes: { file: string; owners: string[] }[] = [];
+  for (const [file, list] of [...claimantsByFile(view, root).entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (!list.some((c) => c.node === nodeId && claimedBySlot(c, change))) continue;
+    const owners = effectiveOwners(list);
+    if (owners.length > 1 && owners.includes(nodeId)) clashes.push({ file, owners });
+  }
   if (clashes.length === 0) return;
   const shown = clashes.slice(0, 5).map((c) => `"${c.file}" (also ${c.owners.filter((o) => o !== nodeId).map((o) => `"${o}"`).join(", ")})`);
   throw blocked(

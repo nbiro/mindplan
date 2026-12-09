@@ -15,7 +15,8 @@ export const MAP_REL = "mindplan/map.md";
 
 /** Runs git in `cwd` and returns its stdout; throws when git fails or is missing. */
 export function runGit(args: string[], cwd: string): string {
-  return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
+  // A repository with tens of thousands of files lists more than Node's default megabyte.
+  return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1024 * 1024 * 1024 });
 }
 
 /** Runs git in `cwd`: its stdout, or null when git fails or is missing. */
@@ -375,9 +376,13 @@ export function resolveCheckBase(cwd: string, explicit?: string, configured?: st
   return { label: current || "HEAD", mergeBase: null };
 }
 
-/** Paths changed against `base` (commits since the merge base plus the working tree), project-relative. */
+/**
+ * Paths changed against `base` (commits since the merge base plus the working tree), project-relative.
+ * Before the first commit there is no commit to diff from: only the working tree counts.
+ */
 export function changedAgainstBase(cwd: string, base: CheckBase): string[] {
-  const dirty = collectDirtySrcPaths(cwd, base.mergeBase ?? "HEAD");
+  const born = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd) !== null;
+  const dirty = collectDirtySrcPaths(cwd, base.mergeBase ?? (born ? "HEAD" : undefined));
   return [...new Set([...dirty.commits, ...dirty.workingTree])].sort((a, b) => a.localeCompare(b));
 }
 

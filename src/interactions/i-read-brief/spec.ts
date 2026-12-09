@@ -18,6 +18,7 @@ export const SPEC_TOPICS: Record<string, { title: string; headings: string[] }> 
   territory: { title: "Directory layout, the project brief, and the version stamp", headings: ["Directory layout", "Project brief and dialect delivery", "Version stamp and migration"] },
   ownership: { title: "File ownership and the config", headings: ["File ownership", "Config (`mindplan/config.json`)"] },
   imports: { title: "The ownership split and the import rules", headings: ["Ownership split and import rules"] },
+  "existing-code": { title: "Unmapped files and known violations: a repository that had code before its graph", headings: ["Unmapped files and known violations"] },
   taxonomy: { title: "Node types, Foundation roles, ids, and edges", headings: ["Types", "Foundation roles", "Identifiers and names", "Edges"] },
   "node-text": { title: "What a node says: behavior, required sections, and the text gates", headings: ["Behavior, not implementation", "Required sections", "Gates on the text"] },
   checklist: { title: "The checklist and the Completion Check", headings: ["Checklist"] },

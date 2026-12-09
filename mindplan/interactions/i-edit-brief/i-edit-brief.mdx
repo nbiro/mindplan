@@ -2,11 +2,11 @@
 id: i-edit-brief
 type: Interaction
 title: "Edit the brief and config"
-description: "Agent changes the product description, the project rules (add, remove, or replace, with command checks validated), and the project settings in one patch_project call."
+description: "Agent changes the product description, the project rules (add, remove, or replace, with command checks validated), and the project settings, and records code that predates the graph as unmapped, in one patch_project call."
 state: stable
-shipped_at: 2026-12-07T15:43:56.634Z
+shipped_at: 2026-12-08T12:36:58.508Z
 created_at: 2026-10-31T11:58:04.467Z
-updated_at: 2026-12-07T15:43:56.634Z
+updated_at: 2026-12-08T12:36:58.508Z
 belongs_to:
   - j-plan-console
   - j-territory-sdlc
@@ -15,22 +15,24 @@ depends_on:
   - f-tool-kit
 implements:
   - src/interactions/i-edit-brief/
+tests:
+  - src/foundations/f-test-harness/existing-code.test.mjs
 ---
 
 # Edit the brief and config
 
 ## Purpose
 
-Let an agent change what applies to all work: the product description, the project rules, and the project's settings, through one tool, so the brief and the config are never hand-edited and an invalid setting or rule check never reaches disk.
+Let an agent change what applies to all work: the product description, the project rules, the project's settings, and the list of source files no node describes yet, through one tool, so none of them is hand-edited and an invalid setting or rule check never reaches disk.
 
 ## Actor & Trigger
 
 - **Actor:** a coding agent over MCP, usually on the user's request.
-- **Trigger:** `patch_project`, when the product summary, a standing rule for all work, or a setting changes.
+- **Trigger:** `patch_project`, when the product summary, a standing rule for all work, or a setting changes, and when a repository that already has code starts using the graph or widens its source universe.
 
 ## Behavior
 
-- One call takes any of `description`, `rules`, and `config`; it needs at least one, else it is `Blocked:`.
+- One call takes any of `description`, `rules`, `config`, and `unmapped`; it needs at least one, else it is `Blocked:`.
 - **Description.** Replaces the product description of the project brief; the rules are kept.
 - **Rules.** `rules.replace` replaces the whole rules text and cannot be combined with `add` or `remove`. Otherwise:
   - `remove` deletes rules by their text, or by a fragment that matches exactly one rule. No match, or a fragment matching several, is `Blocked:` and writes nothing.
@@ -39,7 +41,8 @@ Let an agent change what applies to all work: the product description, the proje
   - Writing the rules records them as delivered to the author's session, so its next write is not `Blocked: Rules`. Every other session must read them again with `get_project`.
   - The reply carries the new `rules_version` and the rule `count`; for `add` / `remove`, the `added` and `removed` rules.
 - **Config.** Sets `sources`, `exclude`, `base`, `decisions` (`blast_radius`, `schema_files`), `shape` (`body_budget`), and `rule_checks` (`commands`: `off`, `local`, `always`). Fields not passed keep their stored values; inside a settings block, only the keys passed change. The merged config is validated before it is written, and the reply carries it as `config`. An invalid value is refused and nothing is written.
-- **Result.** `{ path?, rules_version?, count?, added?, removed?, skipped?, config?, changed_files }`. `changed_files` names the brief and the config when written.
+- **Unmapped.** `unmapped: "record"` rewrites the unmapped list, after any `config` of the same call is written: every source file with no shipped owner that the base branch accepts as unmapped (it exists there and was listed there, or lay outside the source universe there, or no list existed yet). The reply's `unmapped` gives the number of `files` listed, how many were `added` and `removed`, the count `by_folder`, the uncovered files it could not list in `needs_owner` (the branch added them, or the base branch had them mapped), and the folders the source universe leaves out in `outside_universe`.
+- **Result.** `{ path?, rules_version?, count?, added?, removed?, skipped?, config?, unmapped?, changed_files }`. `changed_files` names the brief, the config, and the unmapped list when written.
 - It is a write tool: it needs the project rules delivered first (`Blocked: Rules`) and a current graph (`Blocked: Version`).
 
 ## Acceptance Criteria
@@ -52,4 +55,6 @@ Let an agent change what applies to all work: the product description, the proje
 - After a rules write, the same session's next write passes the rules gate, and `rules_version` in the reply equals the one `get_project` reports.
 - `patch_project({ config: { shape: { body_budget: 8000 } } })` keeps `sources`, `exclude`, and other settings as they were.
 - An invalid config value (for example `rule_checks.commands: "sometimes"`) is refused and the config file is unchanged.
+- `patch_project({ unmapped: "record" })` in a repository whose source files have no owner lists them, and the check then passes Coverage; a file added on the branch is not listed and comes back in `needs_owner`.
+- A second `unmapped: "record"` with nothing new changes nothing; after `config` widens `sources` in the same call, the files it brought in are listed.
 - `changed_files` lists the files written.

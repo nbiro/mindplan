@@ -55,8 +55,10 @@ import {
   assertCheckCleanForRevision,
   assertStartable,
   preShipChange,
+  shippedOwnedFiles,
   type WalkClaims,
 } from "../../foundations/f-compiler-rules/integrity.js";
+import { pruneUnmapped, readUnmapped } from "../../foundations/f-baselines/unmapped.js";
 import { assertDecisionForReview, createDecisionContext, type DecisionContext } from "../../foundations/f-compiler-rules/decisions.js";
 import { shareWritingAdvice } from "../../foundations/f-compiler-rules/shape.js";
 import { expandClaims } from "../../foundations/f-source-index/claims.js";
@@ -506,6 +508,12 @@ function simulateWalk(
   return { blocked: null, warnings: [...warnings] };
 }
 
+/**
+ * One row of a plan, on `graph` in place. A ship gate reads the nodes in `moving` as what they
+ * will be, and a start gate those in `starting`: every row of a walk that is validated whole; in a
+ * walk that skips what is blocked, the rows that still walk, with this one. The write reads the
+ * same nodes (`applyWalk`).
+ */
 function simulateRow(
   graph: MindPlanGraph,
   root: string,
@@ -514,7 +522,8 @@ function simulateRow(
   decisionCtx: DecisionContext,
   warnings: Set<string>,
   walk?: WalkClaims,
-  moving: string[] = [row.node_id]
+  moving: string[] = [row.node_id],
+  starting: string[] = moving
 ): { step: string; reason: string } | null {
   const node = findNode(graph, row.node_id);
   for (const step of row.steps) {
@@ -534,7 +543,7 @@ function simulateRow(
           rev.state = resolved.state as typeof rev.state;
           if (resolved.state === "ready") rev.live_changed = [];
           if (node.next?.change === row.change) node.next.state = rev.state;
-          if (step === "in-progress") assertStartable(checkView(graphUnder(graph, row.change), moving), root, node.id);
+          if (step === "in-progress") assertStartable(checkView(graphUnder(graph, row.change), starting), root, node.id, row.change);
         }
         continue;
       }
@@ -548,7 +557,7 @@ function simulateRow(
       }
       node.state = resolved.state;
       if (resolved.ship) node.shipped_at = now;
-      if (step === "in-progress") assertStartable(checkView(graph, moving), root, node.id);
+      if (step === "in-progress") assertStartable(checkView(graph, starting), root, node.id);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return { step, reason: message.replace(/^Blocked:\s*/, "") };
@@ -573,8 +582,11 @@ function shareBatchAdvice(results: BatchResult[]): void {
 }
 
 /**
- * `simulateRow` on `graph` in place. A row touches only its own node and that node's outgoing
- * edges, so a blocked row puts back those two instead of the caller cloning the graph per row.
+ * `simulateRow` on `graph` in place, for a walk that skips what is blocked: a ship is judged with
+ * the rows that ship with it visible (`walk`) and a start with the rows that still walk
+ * (`members`), as its write reads them. A batch's dry run passes neither: each item is judged
+ * alone, as the batch writes it. A row touches only its own node and that node's outgoing edges,
+ * so a blocked row puts back those two instead of the caller cloning the graph per row.
  */
 function trialRow(
   graph: MindPlanGraph,
@@ -583,12 +595,13 @@ function trialRow(
   now: string,
   decisionCtx: DecisionContext,
   warnings: Set<string>,
-  walk?: WalkClaims
+  walk?: WalkClaims,
+  members?: ReadonlySet<string>
 ): { step: string; reason: string } | null {
   const at = graph.nodes.findIndex((n) => n.id === row.node_id);
   const savedNode = at >= 0 ? structuredClone(graph.nodes[at]) : null;
   const savedEdges = graph.edges;
-  const stop = simulateRow(graph, root, row, now, decisionCtx, warnings, walk);
+  const stop = simulateRow(graph, root, row, now, decisionCtx, warnings, walk, walkMembers(walk, row.node_id), startMembers(members, row.node_id));
   if (stop && savedNode) {
     graph.nodes[at] = savedNode;
     graph.edges = savedEdges;
@@ -596,26 +609,62 @@ function trialRow(
   return stop;
 }
 
+/**
+ * Validates a walk that skips what is blocked. Every row starts out as a member, read by the
+ * other rows' gates as what it will be. A pass tries each row; a member that did not walk leaves
+ * (and its claims leave `walk`), and the rows are tried again without it, until a pass keeps every
+ * member. A row can leave only because a member that left for good stood in its way, or because
+ * a member it needs left that way: so each row that walked in some pass is then tried again with
+ * the members that stayed, and comes back when every member still walks with it. The pass that is
+ * returned judged each row with exactly the members the write keeps visible.
+ */
 function simulateSkippingBlocked(
   start: MindPlanGraph,
   plan: WalkPlan[],
   decisionCtx: DecisionContext
-): { walkable: WalkPlan[]; blocked: BlockedMember[]; warnings: string[]; walk: WalkClaims } {
-  const walk = walkClaims(start, plan);
+): { walkable: WalkPlan[]; blocked: BlockedMember[]; warnings: string[]; walk: WalkClaims; members: string[] } {
+  const claims = walkClaims(start, plan);
+  const walk = new Map(claims);
+  const members = new Set(plan.map((row) => row.node_id));
+  const walkedOnce = new Set<string>();
+  const walkedIn = (pass: { walkable: WalkPlan[] }) => new Set(pass.walkable.map((row) => row.node_id));
+  let pass: ReturnType<typeof skippingPass>;
   for (;;) {
-    const pass = skippingPass(start, plan, decisionCtx, walk);
-    const walked = new Set(pass.walkable.map((row) => row.node_id));
-    const left = [...walk.keys()].filter((id) => !walked.has(id));
-    if (left.length === 0) return { ...pass, walk };
-    for (const id of left) walk.delete(id);
+    pass = skippingPass(start, plan, decisionCtx, walk, members);
+    const walked = walkedIn(pass);
+    for (const id of walked) walkedOnce.add(id);
+    const left = [...members].filter((id) => !walked.has(id));
+    if (left.length === 0) break;
+    for (const id of left) {
+      members.delete(id);
+      walk.delete(id);
+    }
   }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { node_id: id } of plan) {
+      if (members.has(id) || !walkedOnce.has(id)) continue;
+      const wider = new Set([...members, id]);
+      const widerWalk = new Map(walk);
+      if (claims.has(id)) widerWalk.set(id, claims.get(id)!);
+      const trial = skippingPass(start, plan, decisionCtx, widerWalk, wider);
+      const walked = walkedIn(trial);
+      if (![...wider].every((member) => walked.has(member))) continue;
+      members.add(id);
+      if (claims.has(id)) walk.set(id, claims.get(id)!);
+      pass = trial;
+      grew = true;
+    }
+  }
+  return { ...pass, walk, members: [...members] };
 }
 
 function skippingPass(
   start: MindPlanGraph,
   plan: WalkPlan[],
   decisionCtx: DecisionContext,
-  walk: WalkClaims
+  walk: WalkClaims,
+  members: ReadonlySet<string>
 ): { walkable: WalkPlan[]; blocked: BlockedMember[]; warnings: string[] } {
   const graph = structuredClone(start);
   const root = projectRoot();
@@ -625,7 +674,7 @@ function skippingPass(
   const blockedRows: BlockedMember[] = [];
   for (const row of plan) {
     const rowWarnings = new Set<string>();
-    const stop = trialRow(graph, root, row, now, decisionCtx, rowWarnings, walk);
+    const stop = trialRow(graph, root, row, now, decisionCtx, rowWarnings, walk, members);
     if (stop) {
       blockedRows.push({ node_id: row.node_id, ...stop });
       continue;
@@ -670,7 +719,9 @@ function statusLine(row: Record<string, unknown>): string {
 
 /**
  * Writes a validated scoped walk, one step at a time, and returns its lines and changed files.
- * Each ship gate reads `walk`, the claims the validation judged the walk's nodes by.
+ * Each ship gate reads `walk`, the claims the validation judged the walk's nodes by, and each start
+ * gate `starting`, the nodes the validation kept visible at a start: every row of a walk validated
+ * whole, and the rows that still walk in one that skips what is blocked.
  */
 function applyWalk(
   args: StatusArgs,
@@ -678,7 +729,8 @@ function applyWalk(
   plan: WalkPlan[],
   simWarnings: string[],
   decisionCtx: DecisionContext,
-  walk: WalkClaims
+  walk: WalkClaims,
+  starting: string[]
 ): Record<string, unknown> {
   gateWrite(graph, plan.map((row) => row.node_id), "update_node_status");
   const lines: string[] = [];
@@ -690,7 +742,7 @@ function applyWalk(
     let first: Record<string, unknown> | null = null;
     for (const step of row.steps) {
       try {
-        last = applyOneStatus({ node_id: row.node_id, new_status: step, change: row.change, decisionCtx, walk });
+        last = applyOneStatus({ node_id: row.node_id, new_status: step, change: row.change, decisionCtx, walk, starting });
       } catch (err) {
         // A step the validation could not foresee (a ship that hit conflicts): name what was written.
         throw withWroteLine(err, changed);
@@ -759,14 +811,29 @@ function walkSkippingBlocked(
     throw blocked(`no node of this walk can move; nothing was written.\n${reasons}`);
   }
   return {
-    ...applyWalk(args, graph, sim.walkable, sim.warnings, decisionCtx, sim.walk),
+    ...applyWalk(args, graph, sim.walkable, sim.warnings, decisionCtx, sim.walk, sim.members),
     ...(sim.blocked.length ? { blocked: sim.blocked } : {}),
   };
 }
 
 export function updateNodeStatus(args: StatusArgs): Record<string, unknown> {
   if (args.new_status === "discard") return discard(args);
-  return applyStatusUpdate(args);
+  return withUnmappedPruned(args, applyStatusUpdate(args));
+}
+
+/**
+ * After a call that ships (SPEC §1.8): the files that gained a shipped owner, or left the disk,
+ * leave the unmapped list, and the list is named in `changed_files` when that changed it. A
+ * project with no list, a dry run, and a call that ships nothing return the result as it is.
+ */
+function withUnmappedPruned(args: StatusArgs, result: Record<string, unknown>): Record<string, unknown> {
+  const ships = args.new_status === "ship" || (args.revisions ?? []).some((r) => r.new_status === "ship");
+  if (!ships || args.dry_run === true) return result;
+  const root = projectRoot();
+  if (!readUnmapped(root)?.length) return result;
+  const pruned = pruneUnmapped({ shippedOwned: shippedOwnedFiles(loadGraph(), root), root });
+  if (!pruned) return result;
+  return { ...result, changed_files: changedFiles([...((result.changed_files as string[] | undefined) ?? []), pruned]) };
 }
 
 function applyStatusUpdate(args: StatusArgs): Record<string, unknown> {
@@ -812,7 +879,7 @@ function applyStatusUpdate(args: StatusArgs): Record<string, unknown> {
         `${sim.blocked}. Nothing was written: the whole walk is validated before the first transition.`
       );
     }
-    return { ...applyWalk(args, graph, plan, sim.warnings, decisionCtx, walk), ...leftInPlace };
+    return { ...applyWalk(args, graph, plan, sim.warnings, decisionCtx, walk, plan.map((row) => row.node_id)), ...leftInPlace };
   }
 
   if (normalized.mode === "single") {
@@ -1056,6 +1123,22 @@ function withWroteLine(err: unknown, earlier: Iterable<string> = []): unknown {
   return withWrittenFiles(new Error(wroteLine(err.message, files)), files);
 }
 
+/**
+ * The nodes a ship gate reads as what they will be: the node that ships and, in a scoped walk,
+ * every other node the walk ships. The walk is validated with all its members visible, and it
+ * writes them one at a time: a member whose turn has not come is still a plan on disk, and the
+ * ship gate judges imports into the shipping node's files from that member's files (an importer
+ * whose revision of this change adds the edge), so the write has to see it as the validation did.
+ */
+function walkMembers(walk: WalkClaims | undefined, nodeId: string): string[] {
+  return walk ? [...new Set([...walk.keys(), nodeId])] : [nodeId];
+}
+
+/** The nodes a start gate reads as what they will be: the node that starts and the rows of its walk; alone in a single move. */
+function startMembers(members: Iterable<string> | undefined, nodeId: string): string[] {
+  return members ? [...new Set([...members, nodeId])] : [nodeId];
+}
+
 function applyOneStatus(args: {
   node_id: string;
   new_status: string;
@@ -1065,6 +1148,8 @@ function applyOneStatus(args: {
   decisionCtx?: DecisionContext;
   /** A scoped walk's claims after it (`walkClaims`) for the ship gate; a single move has none. */
   walk?: WalkClaims;
+  /** The rows of a scoped walk, read at a start gate as its validation read them; a single move has none. */
+  starting?: string[];
 }): Record<string, unknown> {
   const { node_id, new_status } = args;
   const graph = loadGraph();
@@ -1080,13 +1165,13 @@ function applyOneStatus(args: {
   // decision gate; a start may not claim another owner's file (SPEC §5.2).
   const warnings: string[] = [];
   if (new_status === "ship") {
-    assertCheckCleanForNode(checkView(graph, [node_id]), projectRoot(), node, new_status, undefined, args.walk);
+    assertCheckCleanForNode(checkView(graph, walkMembers(args.walk, node_id)), projectRoot(), node, new_status, undefined, args.walk);
     assertDecisionForReview(graph, projectRoot(), node, args.decisionCtx);
     const untested = untestedWarning(node);
     if (untested) warnings.push(untested);
   }
   if (new_status === "in-progress") {
-    const view = checkView(structuredClone(liveMoveGraph(graph, node)), [node_id]);
+    const view = checkView(structuredClone(liveMoveGraph(graph, node)), startMembers(args.starting, node_id));
     const moved = view.nodes.find((n) => n.id === node_id);
     if (moved) moved.state = "in-progress";
     assertStartable(view, projectRoot(), node_id);
@@ -1139,7 +1224,7 @@ function applyOneStatus(args: {
 }
 
 function applyRevisionStatus(
-  args: { node_id: string; new_status: string; change: string; decisionCtx?: DecisionContext; walk?: WalkClaims },
+  args: { node_id: string; new_status: string; change: string; decisionCtx?: DecisionContext; walk?: WalkClaims; starting?: string[] },
   graph: MindPlanGraph,
   node: MindPlanNode
 ): Record<string, unknown> {
@@ -1148,17 +1233,18 @@ function applyRevisionStatus(
   const resolved = resolveRevisionStatusChange(graph, node, change, new_status);
   const warnings: string[] = [];
   if (new_status === "ship") {
-    assertCheckCleanForRevision(checkView(graph, [node_id]), root, node, change, new_status, args.walk);
+    assertCheckCleanForRevision(checkView(graph, walkMembers(args.walk, node_id)), root, node, change, new_status, args.walk);
     assertDecisionForReview(graph, root, node, args.decisionCtx, change);
     const untested = untestedWarning(withRevision(node, change));
     if (untested) warnings.push(untested);
   }
   if (new_status === "in-progress") {
-    const view = checkView(structuredClone(graphUnder(graph, change)), [node_id]);
+    const view = checkView(structuredClone(graphUnder(graph, change)), startMembers(args.starting, node_id));
     const moved = view.nodes.find((n) => n.id === node_id);
     const rev = moved && revisionFor(moved, change);
     if (rev) rev.state = "in-progress";
-    assertStartable(checkView(view), root, node_id);
+    // A scoped walk judged this start with its rows visible; a single move drops the node's other plans again.
+    assertStartable(args.starting ? view : checkView(view), root, node_id, change);
   }
 
   const previous = revisionFor(node, change)!.state;

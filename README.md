@@ -25,7 +25,7 @@ The full specification is [SPEC.md](SPEC.md); agents read it section by section 
 
 A Foundation has one role: assembler, infra, design-system, or adapter. Edges join the nodes: `belongs_to`, `depends_on`, `exposes`, `mounts`, `leads_to`, `affects`.
 
-- **Each node owns files.** Interactions, Interfaces, and Foundations claim the files that implement them; every source file has one owner.
+- **Each node owns files.** Interactions, Interfaces, and Foundations claim the files that implement them; every source file has one owner, or is listed as unmapped in a repository that had code before its graph.
 - **Code imports only along edges.** An Interaction's files may import the Foundations it depends on, never another Interaction.
 - **A node says what it does, not how.** Its text describes behavior someone could check. File names, functions, and the wording of a button live in the code.
 
@@ -43,7 +43,7 @@ Node.js 22.13 or later.
    npm install -D mindplan-mcp
    ```
 
-   Other projects install nothing and use `npx -y mindplan-mcp@0.28` below.
+   Other projects install nothing and use `npx -y mindplan-mcp@0.30` below.
 
 2. **Register the MCP server.** In Claude Code, `claude mcp add mindplan -- npx mindplan-mcp`, or commit a `.mcp.json`:
 
@@ -70,6 +70,19 @@ Node.js 22.13 or later.
 
 **From source.** `git clone https://github.com/nbiro/mindplan.git && cd mindplan && npm install && npm run build`, then register `node /absolute/path/to/mindplan/dist/index.js` with `MINDPLAN_ROOT` set to your project.
 
+## Existing codebases
+
+A repository that already has code does not have to describe all of it before the check passes. It starts from two lists under `mindplan/`, which only the server writes:
+
+- **Unmapped files** (`mindplan/unmapped.txt`): source files no node describes yet. `patch_project({ unmapped: "record" })` lists them, and a listed file needs no owner. A file leaves the list when a node that claims it ships.
+- **Known violations** (`mindplan/violations.txt`): imports that already break the import rules. `set_implementation_files({ node_id, known_violations: "record" })` lists a node's, and a listed import is not reported.
+
+Both lists accept only what the base branch already had, so new code is held to the rules wherever nodes own the files: from the first day a new file needs a node, and a new import between two owned files has to follow an edge. A change inside an unmapped file only draws a warning. The check reports both counts.
+
+The import rules read JavaScript and TypeScript imports only. In another language MindPlan still tracks ownership and changes, but it judges no import. Work on a branch: on the base branch itself only uncommitted code counts as new.
+
+Your agent does the mapping with the `map-existing-code` skill (`get_spec({ topic: "skill:map-existing-code" })`): it sets the source universe, records the unmapped files, agrees with you the structure the product should have, and maps one area at a time. The rules are in `get_spec({ topic: "existing-code" })`.
+
 ## Tools
 
 Sixteen tools. Every tool takes `root`, the checkout or git worktree whose `mindplan/` that call uses. `get_spec({ topic: "<tool name>" })` returns a tool's full entry.
@@ -77,7 +90,7 @@ Sixteen tools. Every tool takes `root`, the checkout or git worktree whose `mind
 | Tool | Call it to |
 |------|------------|
 | `get_project` | Read the playbook, the product description, and the project rules. First in every session. |
-| `get_spec` | Read one SPEC section, one tool's entry, or a skill (`skill:plan-project`, `skill:define-entities`). |
+| `get_spec` | Read one SPEC section, one tool's entry, or a skill (`skill:plan-project`, `skill:define-entities`, `skill:map-existing-code`). |
 | `orient_for_work` | Find where work lands (`query`), read one node, several, or a whole change. |
 | `get_mindplan_graph` | Get the nodes and edges, or a filtered page of them. |
 | `search_graph` | Find which nodes mention some text, or which node owns a file. |
@@ -86,16 +99,16 @@ Sixteen tools. Every tool takes `root`, the checkout or git worktree whose `mind
 | `create_node` | Add a Capability, Interaction, Interface, Foundation, or Bug, with its edges. |
 | `patch_node_territory` | Write a node's text, checklist, rules, or aliases; fix wording on a shipped node; confirm a change left behavior as it was. |
 | `link_nodes` | Add or remove edges. |
-| `set_implementation_files` | Claim a node's files and link its tests. |
+| `set_implementation_files` | Claim a node's files, link its tests, and record its known import violations. |
 | `record_decision` | Record a choice between viable designs on the node it shapes. |
 | `open_next` | Open a revision of one or several shipped nodes of a change. Refused once with advice; retry with `force` and `why`. |
 | `update_node_status` | Move one node, a batch, or a whole change: `ready`, `in-progress`, `ship`, `discard`, and the Bug states. |
-| `patch_project` | Change the product description, the project rules, or `mindplan/config.json`. |
+| `patch_project` | Change the product description, the project rules, or `mindplan/config.json`; record existing code as unmapped. |
 | `setup_project` | Create `mindplan/`, or migrate it from an older release. Optionally install the CI workflow or the Claude Code hook. |
 
 ## The check
 
-One check holds the graph and the code together, everywhere: `run_check`, `mindplan-mcp check`, the hooks, and the optional CI workflow. It fails when a source file has no owner or two, when an import crosses no edge, and when shipped code changed on the branch without the node recording it (a revision, a text fix, or a confirmation). Plans are invisible to it. It lists the tests linked to what changed; MindPlan runs no tests itself. See `get_spec({ topic: "check" })`.
+One check holds the graph and the code together, everywhere: `run_check`, `mindplan-mcp check`, the hooks, and the optional CI workflow. It fails when a source file has no owner or two, when an import crosses no edge, and when shipped code changed on the branch without the node recording it (a revision, a text fix, or a confirmation). Plans are invisible to it. A file on the unmapped list and an import on the known-violations list pass while the base branch already had them (see [Existing codebases](#existing-codebases)). It lists the tests linked to what changed; MindPlan runs no tests itself. See `get_spec({ topic: "check" })`.
 
 ## Hooks
 

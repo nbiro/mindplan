@@ -1,0 +1,51 @@
+---
+id: f-baselines
+type: Foundation
+title: "Baselines"
+description: "Infra — the two lists the check tolerates in a repository that had code before its graph: files no node describes yet, and imports that already broke the import rules; what may be on each list, measured against the base branch, and when entries leave."
+state: stable
+shipped_at: 2026-12-08T12:36:54.999Z
+created_at: 2026-12-07T22:35:00.334Z
+updated_at: 2026-12-08T12:36:54.999Z
+role: infra
+aliases:
+  - "unmapped files"
+  - "known violations"
+  - "existing codebase"
+  - "brownfield"
+  - "legacy code"
+tests:
+  - src/foundations/f-test-harness/existing-code.test.mjs
+depends_on:
+  - f-source-index
+implements:
+  - src/foundations/f-baselines/
+---
+
+# Baselines
+
+## Purpose
+
+A repository that had code before its graph cannot give every file an owner, or make every import follow an edge, on day one. This Foundation keeps the two lists that say what is tolerated meanwhile, and makes sure neither can let new code in: an entry counts only when the base branch already had what it names.
+
+## Contract
+
+- **Unmapped files.** A list of source files no node describes yet. Dependents read it, ask whether a listed file is accepted, record it, and prune it.
+  - A listed file is accepted when it exists on the base branch and, there, it was already listed, or lay outside the source universe, or no list existed yet. Outside git every listed file is accepted.
+  - Recording lists every source file that has no shipped owner and would be accepted. It reports how many files it lists by folder, which uncovered files it could not list, and which folders the source universe leaves out.
+  - Pruning drops files that left the disk or gained a shipped owner.
+- **Known violations.** A list of imports that break the import rules, each an importing file and an imported file.
+  - A listed import is accepted when the base branch's copy of the importing file already imports the imported file, and that file exists there. When the base is the current commit itself, that says nothing about what is new: the import is then accepted only if that commit already listed it, or one of its two files had no shipped owner there (a file that is being mapped now). Outside git every listed import is accepted.
+  - Dependents replace the entries that touch a set of files; every write also drops entries whose files left the disk.
+- **The base.** The commit both lists are measured against: the merge base with the branch the check compares with, else the current commit. Git is asked nothing until an entry is asked about, and a git failure while reading the base is an error, never read as an empty base.
+- Both lists are plain text in the planning tree, one entry per line, sorted, so two branches that remove different entries merge cleanly. A line a merge conflict left behind is skipped on reading, and the next write removes it.
+- It judges no import and no ownership itself: dependents say which files have owners and which imports break a rule.
+
+## Acceptance Criteria
+
+- A file added on the branch is never accepted as unmapped.
+- A file the base branch lists stays accepted on the branch; a file the base branch had in its source universe and did not list is not accepted when listed later.
+- Recording after the source universe widens lists the files the widening brought in.
+- A listed import is accepted only while the base branch's copy of the importing file has it.
+- Outside git, every listed file and every listed import is accepted.
+- On the base branch itself, an import committed between two files that both had a shipped owner at the last commit is not accepted, listed or not; one of whose files is being mapped is.

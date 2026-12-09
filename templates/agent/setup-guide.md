@@ -40,11 +40,21 @@ Show the user the proposed rules and the lines you would remove. Write the appro
 
 Ask the user what the product does, for whom, and what is out of scope, in two or three sentences, and where it is likely to grow (the next few features). Write both with `patch_project({ description })`: planners test their nodes against those future features.
 
-## 5. Hooks and CI (optional)
+## 5. If the repository already has code
+
+Skip this step in a new repository. In one that already has code, the default source universe (`src/**`) may miss it, and the check would ask for an owner for every file at once:
+
+1. Decide with the user which folders hold product source and set them: `patch_project({ config: { sources: [...], exclude: [...] } })`. Generated, vendored, and fixture files go in `exclude`.
+2. Record the code that is there as unmapped: `patch_project({ unmapped: "record" })`; it can go in the same call. A listed file needs no owner, so the check passes, and every file added from here on needs a node. In the reply, `by_folder` shows where the code is, `outside_universe` the folders the universe leaves out, and `needs_owner` the files it could not list because the base branch does not have them (untracked, or added on this branch): those need a node.
+3. Load `get_spec({ topic: "skill:map-existing-code" })` and follow it: the code is mapped one area at a time, not with a node per file.
+
+## 6. Hooks and CI (optional)
 
 - **Claude Code:** suggest the MindPlan plugin (`/plugin marketplace add nbiro/mindplan`, then `/plugin install mindplan@mindplan`). It guards `mindplan/` against host writes, refuses a push while the check fails, puts the brief into each session, and sends a turn back once when the check fails. Without the plugin, `setup_project({ install_hook: true })` adds the write and push guards to `.claude/settings.json`.
 - **GitHub:** if the user wants the check on pull requests, call `setup_project({ ci: "github" })`. It writes a workflow that runs `mindplan-mcp check`. Nothing depends on it.
 
-## 6. Check and hand off
+## 7. Check and hand off
 
-Run `run_check` and fix every `Blocked:` line. Tell the user what changed and suggest the next step: map the first Capabilities with the `plan-project` skill (`get_spec({ topic: "skill:plan-project" })`).
+Run `run_check` and fix every `Blocked:` line. Source files with no owner that the base branch already has are recorded as unmapped (step 5), never given a node per file. Files the record call returned in `needs_owner` cannot be listed: they need a node, one per behavior.
+
+Tell the user what changed and suggest the next step. In a new repository: map the first Capabilities with the `plan-project` skill (`get_spec({ topic: "skill:plan-project" })`). In one that already has code: agree the Capabilities and map the first area with the `map-existing-code` skill.

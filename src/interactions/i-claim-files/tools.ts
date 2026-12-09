@@ -17,7 +17,7 @@ export const TOOLS: ToolDef[] = [
       kind: "write",
       title: "Claim files and link tests",
       description:
-        "Call before writing a file the node does not claim yet, and to link the tests that verify a node. Claims are files, folders ending in /, or globs. A shipped node with no open revision may only add files in a folder it already owns.",
+        "Call before writing a file the node does not claim yet, to link the tests that verify a node, and to record its known import violations. Claims are files, folders ending in /, or globs. A shipped node with no open revision may only add files in a folder it already owns.",
       inputSchema: {
         node_id: NODE_ID,
         change: CHANGE_ARG,
@@ -28,6 +28,10 @@ export const TOOLS: ToolDef[] = [
         tests_add: PATHS.optional().describe("Test files, folders, or globs to link."),
         tests_remove: PATHS.optional().describe("Test links to drop."),
         attributed: PATHS.optional().describe("Exact files the node adds in another node's folder."),
+        known_violations: z
+          .literal("record")
+          .optional()
+          .describe("Alone in a call: lists the node's import violations that the base branch already had as known, and drops its entries that no longer break a rule."),
       },
     },
     (args) => setImplementationFiles(args)

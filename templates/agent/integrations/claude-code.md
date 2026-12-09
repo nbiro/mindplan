@@ -16,7 +16,7 @@ Or commit it to `.mcp.json` so everyone who opens the repo gets it, cloud contai
 }
 ```
 
-Without a `package.json` that pins `mindplan-mcp` (`npm install -D mindplan-mcp`), run `claude mcp add mindplan -- npx -y mindplan-mcp@0.28`, or use `"args": ["-y", "mindplan-mcp@0.28"]` in `.mcp.json`. Then reload MCP servers and ask your agent to **set up MindPlan** ([what happens next](README.md)).
+Without a `package.json` that pins `mindplan-mcp` (`npm install -D mindplan-mcp`), run `claude mcp add mindplan -- npx -y mindplan-mcp@0.30`, or use `"args": ["-y", "mindplan-mcp@0.30"]` in `.mcp.json`. Then reload MCP servers and ask your agent to **set up MindPlan** ([what happens next](README.md)).
 
 Then add the MindPlan plugin for its hooks (write guard, push guard, session brief, stop check):
 
